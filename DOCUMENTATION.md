@@ -8,8 +8,7 @@ This document describes the architecture, configuration, data model, API surface
 
 ## 1. Overview
 
-ZigZig is a service scheduling platform. The backend exposes a versioned REST-style API
-under `/api/v1/` that supports:
+ZigZig is a service scheduling platform. The backend exposes a versioned REST-style API under `/api/v1/` that supports:
 
 - user registration and JWT authentication;
 - a public catalog of categories, services, providers, and provider offerings;
@@ -74,8 +73,7 @@ Settings live in `Backend/settings.py` and are loaded from environment variables
 | `POSTGRES_PORT` | No | `5432` | PostgreSQL port (also used by Compose) |
 | `DB_HOST` | No | `localhost` | PostgreSQL host used by Django |
 
-Docker Compose also reads `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, and
-`POSTGRES_PORT` from `.env`.
+Docker Compose also reads `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, and `POSTGRES_PORT` from `.env`.
 
 ### Authentication settings
 
@@ -93,8 +91,7 @@ Docker Compose also reads `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, a
 | Login throttle | `5/min` |
 | Token blacklist app | `rest_framework_simplejwt.token_blacklist` |
 
-> Because current views are plain Django functions, the DRF authentication and permission
-> defaults are **not enforced** yet. They will apply once views are converted to DRF.
+> Because current views are plain Django functions, the DRF authentication and permission defaults are **not enforced** yet. They will apply once views are converted to DRF.
 
 ### Other settings
 
@@ -123,8 +120,7 @@ Docker Compose also reads `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, a
 | `token_blacklist` | SimpleJWT built-ins | Applied |
 
 If `AUTH_USER_MODEL` changes after the first migration, Django will report an
-`InconsistentMigrationHistory`. In development with no data, reset the database and
-re-run migrations. With real data, write a data migration instead.
+`InconsistentMigrationHistory`. In development with no data, reset the database and re-run migrations.
 
 ---
 
@@ -330,17 +326,14 @@ There are no automated tests yet. `api/tests.py` is the default placeholder.
 
 ## 8. Known limitations and next steps
 
-1. **Most views are not implemented.** Convert placeholders and `pass` stubs into real
-   logic, preferably with DRF serializers, viewsets, and permissions.
-2. **DRF settings are not active.** The current views are plain Django functions, so JWT
-   authentication, `IsAuthenticated`, and throttling are not enforced.
+1. **Views are not implemented.** Convert placeholders and `pass` stubs into real logic, preferably with DRF serializers, viewsets, and permissions.
+2. **DRF settings are not active.** The current views are plain Django functions, so JWT authentication, `IsAuthenticated`, and throttling are not enforced.
 3. **Admin is empty.** Register the domain models in `api/admin.py`.
 4. **Media is not configured.** Add `MEDIA_ROOT` and `MEDIA_URL` for profile pictures.
 5. **CORS is not configured.** Add `CORS_ALLOWED_ORIGINS` for the frontend origin.
 6. **`ALLOWED_HOSTS` is empty.** Configure it for non-debug environments.
 7. **No tests.** Add API and model tests before relying on the endpoints.
-8. **No trailing slashes.** Routes are defined without a trailing slash; clients must use
-   the exact paths listed above.
+8. **No trailing slashes.** Routes are defined without a trailing slash; clients must use the exact paths listed above.
 
 ---
 

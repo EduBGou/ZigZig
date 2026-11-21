@@ -1,15 +1,10 @@
 # ZigZig — Service Scheduling Platform API
 
-Django + PostgreSQL backend for a service scheduling platform. Clients create service
-requests, providers send quotes, and an accepted quote becomes a booking.
+Django + PostgreSQL backend for a service scheduling platform. Clients create service requests, providers send quotes, and an accepted quote becomes a booking.
 
-> **Status:** early development. The data model, migrations, URL routing, and project
-> configuration are in place. Most API views are still stubs or placeholders — see
-> [DOCUMENTATION.md](DOCUMENTATION.md) for the exact status of every endpoint.
+> **Status:** early development. The data model, migrations, URL routing, and project configuration are in place. Most API views are still stubs or placeholders — see [DOCUMENTATION.md](DOCUMENTATION.md) for the exact status of every endpoint.
 
-> **AI-generated documentation:** This README and the accompanying documentation files
-> were generated with AI assistance (IA) and should be reviewed and updated as the project
-> evolves.
+> **AI-generated documentation:** This document was partially generated with AI assistance. It reflects the repository state at the time of writing and should be reviewed and maintained as the project evolves.
 
 ## Tech stack
 
@@ -21,8 +16,6 @@ requests, providers send quotes, and an accepted quote becomes a booking.
 | Authentication | SimpleJWT 5.5 (access + refresh, token blacklist) |
 | Database | PostgreSQL 16 (Docker) |
 | DB driver | psycopg 3 |
-| Configuration | python-dotenv |
-| CORS | django-cors-headers |
 | Images | Pillow |
 
 ## Quick start (Windows PowerShell)
@@ -116,7 +109,5 @@ docker compose down
 
 ## Documentation
 
-- [DOCUMENTATION.md](DOCUMENTATION.md) — architecture, environment variables, data model,
-  complete endpoint reference, and known limitations.
-- [LLM_CONTEXT.md](LLM_CONTEXT.md) — product overview, glossary, functional requirements,
-  pricing models, and business rules intended as context for LLM-assisted work.
+- [DOCUMENTATION.md](DOCUMENTATION.md) — architecture, environment variables, data model, complete endpoint reference, and known limitations.
+- [CONTEXT.md](CONTEXT.md) — product overview, glossary, functional requirements, pricing models, and business rules intended as context for development team.

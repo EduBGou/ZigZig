@@ -1,8 +1,8 @@
-# ZigZig — LLM Context
+# ZigZig — Product Context
 
-> **Purpose:** Product and business context for LLMs working on this repository. This file intentionally avoids environment-specific details (library versions, operating system, ports, deployment configuration). For setup, architecture, and current implementation status, see `README.md` and `DOCUMENTATION.md`.
+**Purpose:** Product and business context for new team members, as well as LLMs who may eventually work on this repository. This file intentionally avoids specific environment details (library versions, operating system, ports, deployment configuration). For information on configuration, architecture, and current deployment status, please refer to `README.md` and `DOCUMENTATION.md`.
 
-> **AI-generated documentation:** This document was also partially generated with the aid of AI. It reflects the state of the repository at the time of writing and should be reviewed and updated as the project evolves.
+> **AI-generated documentation:** This document was partially generated with AI assistance. It reflects the repository state at the time of writing and should be reviewed and maintained as the project evolves.
 ---
 
 ## 1. Product overview
