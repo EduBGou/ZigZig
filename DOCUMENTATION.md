@@ -1,7 +1,8 @@
 # ZigZig — Project Documentation
 
-This document describes the architecture, configuration, data model, API surface, and
-current implementation status of the ZigZig backend.
+> **AI-generated documentation:** This document was partially generated with AI assistance. It reflects the repository state at the time of writing and should be reviewed and maintained as the project evolves.
+
+This document describes the architecture, configuration, data model, API surface, and current implementation status of the ZigZig backend.
 
 ---
 
@@ -19,12 +20,12 @@ under `/api/v1/` that supports:
 
 The domain is designed around these rules:
 
-- Status changes are explicit `POST` actions (`/accept`, `/reject`, `/cancel`, `/complete`)
-  so permissions and history can be validated per transition.
+- Status changes are explicit `POST` actions (`/accept`, `/reject`, `/cancel`, `/complete`) so permissions and history can be validated per transition.
 - Accepting a quote creates the booking. There is no `POST /bookings`.
-- When a provider offering uses `automatic` acceptance and a slot is free, the request is
-  accepted at creation time.
+- When a provider offering uses `automatic` acceptance and a slot is free, the request is accepted at creation time.
 - Availability is a read-only computed endpoint that applies provider/team/unit rules.
+
+Product requirements, the glossary, pricing models, and business rules BR01–BR14 are documented in [LLM_CONTEXT.md](LLM_CONTEXT.md).
 
 ---
 
@@ -51,15 +52,8 @@ HTTP request
 
 ### Current implementation style
 
-The views are intentionally minimal:
-
-- **Placeholder** views return fixed JSON such as `[]` or `{"id": <id>}`.
-- **Not implemented** views are `pass` or fall through without returning a response, so
-  calling them raises a server error.
-- **Implemented** means the behavior is real.
-
-There are no serializers or DRF `APIView`/`ViewSet` classes yet. The `REST_FRAMEWORK`
-settings are present but are not applied to the current plain Django views.
+The views was not implemented yet.
+There are no serializers or DRF `APIView`/`ViewSet` classes yet. The `REST_FRAMEWORK` settings are present but are not applied to the current plain Django views.
 
 ---
 

@@ -7,6 +7,10 @@ requests, providers send quotes, and an accepted quote becomes a booking.
 > configuration are in place. Most API views are still stubs or placeholders — see
 > [DOCUMENTATION.md](DOCUMENTATION.md) for the exact status of every endpoint.
 
+> **AI-generated documentation:** This README and the accompanying documentation files
+> were generated with AI assistance (IA) and should be reviewed and updated as the project
+> evolves.
+
 ## Tech stack
 
 | Layer | Technology |
@@ -91,7 +95,8 @@ ZigZig/
 ├── .env.example
 ├── manage.py
 ├── README.md
-└── DOCUMENTATION.md
+├── DOCUMENTATION.md
+└── LLM_CONTEXT.md
 ```
 
 ## Common commands
@@ -113,3 +118,5 @@ docker compose down
 
 - [DOCUMENTATION.md](DOCUMENTATION.md) — architecture, environment variables, data model,
   complete endpoint reference, and known limitations.
+- [LLM_CONTEXT.md](LLM_CONTEXT.md) — product overview, glossary, functional requirements,
+  pricing models, and business rules intended as context for LLM-assisted work.
