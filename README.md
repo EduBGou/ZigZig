@@ -89,7 +89,7 @@ ZigZig/
 ├── manage.py
 ├── README.md
 ├── DOCUMENTATION.md
-└── LLM_CONTEXT.md
+└── CONTEXT.md
 ```
 
 ## Common commands
