@@ -24,7 +24,7 @@ The domain is designed around these rules:
 - When a provider offering uses `automatic` acceptance and a slot is free, the request is accepted at creation time.
 - Availability is a read-only computed endpoint that applies provider/team/unit rules.
 
-Product requirements, the glossary, pricing models, and business rules BR01–BR14 are documented in [LLM_CONTEXT.md](LLM_CONTEXT.md).
+Product requirements, the glossary, pricing models, and business rules BR01–BR14 are documented in [CONTEXT.md](CONTEXT.md).
 
 ---
 
@@ -36,7 +36,7 @@ Product requirements, the glossary, pricing models, and business rules BR01–BR
 | `api/` | Single Django app containing all domain models, routes, and views |
 | PostgreSQL | Primary datastore, run through Docker Compose |
 | SimpleJWT | Access/refresh tokens and refresh-token blacklist |
-| DRF | Configured as the intended API toolkit; current views are plain Django functions |
+| DRF | API toolkit; auth/user views use DRF function views, the remaining views are plain Django functions |
 
 ### Request flow
 
@@ -44,15 +44,25 @@ Product requirements, the glossary, pricing models, and business rules BR01–BR
 HTTP request
   → Backend/urls.py            (prefix: /api/v1/)
   → api/urls.py                (route table)
-  → api/views.py               (plain Django view functions)
+  → api/views.py               (DRF function views for auth/users; plain Django stubs elsewhere)
   → api/models.py              (ORM models)
   → PostgreSQL
 ```
 
 ### Current implementation style
 
-The views was not implemented yet.
-There are no serializers or DRF `APIView`/`ViewSet` classes yet. The `REST_FRAMEWORK` settings are present but are not applied to the current plain Django views.
+The project is in early development. The **authentication and user slice is implemented**
+using DRF function views (`@api_view`) and DRF `Response` objects:
+
+- `POST /auth/register`, `POST /auth/login`, `POST /auth/refresh`, and `POST /auth/logout`
+  are implemented with `AllowAny`.
+- `GET /users/me` is implemented and requires a valid JWT (`IsAuthenticated`).
+
+Everything else is still a stub. Catalog, provider management, requests, quotes, bookings,
+reviews, availability, and notifications return placeholder JSON or no response. Those
+views are plain Django functions and are **not** wrapped by DRF, so DRF authentication,
+permissions, and throttling do not apply to them. There are no serializers or DRF
+`APIView`/`ViewSet` classes yet.
 
 ---
 
@@ -88,10 +98,13 @@ Docker Compose also reads `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, a
 | Blacklist after rotation | Enabled |
 | `UPDATE_LAST_LOGIN` | Enabled |
 | Authorization header | `Bearer <access_token>` |
-| Login throttle | `5/min` |
+| Login throttle rate | `5/min` configured via `DEFAULT_THROTTLE_RATES["login"]` |
 | Token blacklist app | `rest_framework_simplejwt.token_blacklist` |
 
-> Because current views are plain Django functions, the DRF authentication and permission defaults are **not enforced** yet. They will apply once views are converted to DRF.
+> The DRF authentication and permission defaults apply to the DRF-decorated views
+> (`/auth/*` and `/users/me`). The remaining plain Django views bypass DRF entirely. No
+> `DEFAULT_THROTTLE_CLASSES` are configured and the `login` view does not declare a throttle
+> class, so the `5/min` login rate is defined but **not enforced** yet.
 
 ### Other settings
 
@@ -192,11 +205,11 @@ Status legend:
 
 | Method | Path | Status | Notes |
 | --- | --- | --- | --- |
-| `POST` | `/auth/register` | Not implemented | Create a user |
-| `POST` | `/auth/login` | Not implemented | Obtain access + refresh tokens |
-| `POST` | `/auth/refresh` | Not implemented | Refresh the access token |
+| `POST` | `/auth/register` | Implemented | Body: `email`, `password`, `name` (optional); returns `201` with the user and tokens |
+| `POST` | `/auth/login` | Implemented | Body: `email`, `password`; returns `access` + `refresh` tokens |
+| `POST` | `/auth/refresh` | Implemented | Body: `{"refresh": "<token>"}`; returns a new access token (and a rotated refresh token) |
 | `POST` | `/auth/logout` | Implemented | Body: `{"refresh": "<token>"}`; blacklists the refresh token |
-| `GET` | `/users/me` | Placeholder | Returns `{"id": null, "email": null}` |
+| `GET` | `/users/me` | Implemented | Requires JWT; returns `{"id": <id>, "email": "<email>"}` |
 | `PATCH` | `/users/me` | Not implemented | Edit profile, including picture |
 
 ### Catalog (public)
@@ -276,7 +289,49 @@ Status legend:
 | `POST` | `/notifications/{id}/read` | Placeholder | Returns `{"id": <id>, "read": true}` |
 | `POST` | `/notifications/read-all` | Placeholder | Returns `{"updated": 0}` |
 
-### Logout example
+### Auth examples
+
+#### Register
+
+```http
+POST /api/v1/auth/register
+Content-Type: application/json
+
+{"email": "user@example.com", "password": "<password>", "name": "User Name"}
+```
+
+- `201` on success with `{"user": {"id", "email"}, "refresh": "<token>", "access": "<token>"}`.
+- `400` when `email` or `password` is missing, or when the password fails Django's
+  validators (`{"detail": [...]}`).
+- `409` when the email is already registered (`{"detail": "email already registered."}`).
+
+#### Login
+
+```http
+POST /api/v1/auth/login
+Content-Type: application/json
+
+{"email": "user@example.com", "password": "<password>"}
+```
+
+- `200` with `{"refresh": "<token>", "access": "<token>"}` on success.
+- `401 {"detail": "invalid credentials."}` on failure.
+
+#### Refresh
+
+```http
+POST /api/v1/auth/refresh
+Content-Type: application/json
+
+{"refresh": "<refresh_token>"}
+```
+
+- `200` with a new `access` token and, because `ROTATE_REFRESH_TOKENS` is enabled, a new
+  `refresh` token.
+- `400` when the `refresh` field is missing (it is required).
+- `401` when the refresh token is invalid or expired.
+
+#### Logout
 
 ```http
 POST /api/v1/auth/logout
@@ -285,11 +340,19 @@ Content-Type: application/json
 {"refresh": "<refresh_token>"}
 ```
 
-Responses:
+- `200 {"detail": "logged out."}` on success.
+- `400 {"detail": "refresh token is required."}` if the token is missing.
+- `400 {"detail": "invalid or expired refresh token."}` if the token cannot be blacklisted.
 
-- `200 {"detail": "logged out."}` on success
-- `400 {"detail": "refresh token is required."}` if the token is missing
-- `400 {"detail": "invalid or expired refresh token."}` if the token cannot be blacklisted
+#### Authenticated request
+
+```http
+GET /api/v1/users/me
+Authorization: Bearer <access_token>
+```
+
+- `200 {"id": <id>, "email": "<email>"}`.
+- `401` if the access token is missing, invalid, or expired.
 
 ---
 
@@ -326,14 +389,21 @@ There are no automated tests yet. `api/tests.py` is the default placeholder.
 
 ## 8. Known limitations and next steps
 
-1. **Views are not implemented.** Convert placeholders and `pass` stubs into real logic, preferably with DRF serializers, viewsets, and permissions.
-2. **DRF settings are not active.** The current views are plain Django functions, so JWT authentication, `IsAuthenticated`, and throttling are not enforced.
-3. **Admin is empty.** Register the domain models in `api/admin.py`.
-4. **Media is not configured.** Add `MEDIA_ROOT` and `MEDIA_URL` for profile pictures.
-5. **CORS is not configured.** Add `CORS_ALLOWED_ORIGINS` for the frontend origin.
-6. **`ALLOWED_HOSTS` is empty.** Configure it for non-debug environments.
-7. **No tests.** Add API and model tests before relying on the endpoints.
-8. **No trailing slashes.** Routes are defined without a trailing slash; clients must use the exact paths listed above.
+1. **Most views are not implemented.** Auth and user endpoints are functional; catalog,
+   provider management, requests, quotes, bookings, reviews, availability, and
+   notifications are still placeholders or `pass` stubs. Convert them into real logic,
+   preferably with DRF serializers, viewsets, and permissions.
+2. **Most views bypass DRF.** Only the auth/user views are DRF-decorated, so JWT
+   authentication, `IsAuthenticated`, and throttling are not enforced on the remaining
+   plain Django views.
+3. **Login throttling is not active.** The `5/min` rate is defined but no throttle class
+   is attached to the login view.
+4. **Admin is empty.** Register the domain models in `api/admin.py`.
+5. **Media is not configured.** Add `MEDIA_ROOT` and `MEDIA_URL` for profile pictures.
+6. **CORS is not configured.** Add `CORS_ALLOWED_ORIGINS` for the frontend origin.
+7. **`ALLOWED_HOSTS` is empty.** Configure it for non-debug environments.
+8. **No tests.** Add API and model tests before relying on the endpoints.
+9. **No trailing slashes.** Routes are defined without a trailing slash; clients must use the exact paths listed above.
 
 ---
 

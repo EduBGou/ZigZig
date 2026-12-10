@@ -5,6 +5,30 @@
 > **AI-generated documentation:** This document was partially generated with AI assistance. It reflects the repository state at the time of writing and should be reviewed and maintained as the project evolves.
 ---
 
+## Current implementation status
+
+> **Snapshot:** High-level status only. Endpoint-level detail lives in `DOCUMENTATION.md`.
+
+- **Domain model — defined.** Users, providers, professionals, schedules, teams, executor
+  units, catalog, pricing, requests, quotes, bookings, assignments, history, reviews, and
+  notifications are modeled and covered by the initial migration.
+- **Authentication — implemented.** Registration, login, token refresh, logout
+  (refresh-token blacklist), and a JWT-protected "current user" endpoint are functional.
+- **Catalog and provider management — pending.** Routes exist, but endpoints still return
+  placeholders; providers cannot yet manage professionals, teams, services, or pricing
+  through the API.
+- **Availability — pending.** Availability is not computed yet; the business rules in
+  section 6 are not enforced by the API.
+- **Requests, quotes, bookings, reviews, notifications — pending.** Routes exist as
+  placeholders or stubs; the workflows described in sections 4–7 are not implemented.
+- **Cross-cutting concerns — pending.** Automated tests, Django admin registration, media
+  handling, CORS origins, and production host configuration are not in place.
+
+In short: the product rules below describe the intended behavior. Authentication is the
+first working vertical slice; the scheduling and booking core is still to be built.
+
+---
+
 ## 1. Product overview
 
 ZigZig is a service scheduling platform that connects **Clients** who need a service with **Providers** who offer it.
