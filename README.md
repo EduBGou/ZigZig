@@ -1,8 +1,11 @@
-# ZigZig — Service Scheduling Platform API
+# ZigZig — Service Marketplace API
 
-Django + PostgreSQL backend for a service scheduling platform. Clients create service requests, providers send quotes, and an accepted quote becomes a booking.
+[![CI](https://github.com/EduBGou/ZigZig/actions/workflows/ci.yml/badge.svg)](https://github.com/EduBGou/ZigZig/actions/workflows/ci.yml)
+[![CD](https://github.com/EduBGou/ZigZig/actions/workflows/cd.yml/badge.svg)](https://github.com/EduBGou/ZigZig/actions/workflows/cd.yml)
 
-> **Status:** early development. The data model, migrations, URL routing, and project configuration are in place. Most API views are still stubs or placeholders — see [DOCUMENTATION.md](DOCUMENTATION.md) for the exact status of every endpoint.
+Django + PostgreSQL backend for a request-driven service marketplace. Clients publish service requests, providers send bids, and an accepted bid becomes a booking with upfront payment, payout after completion, and warranty tracking.
+
+> **Status:** early development. The v2 data model, initial migration, URL routing, JWT authentication and auth tests are in place. The v2 domain endpoints are registered but return `501 Not Implemented` — see [DOCUMENTATION.md](DOCUMENTATION.md) for the exact status of every endpoint.
 
 > **AI-generated documentation:** This document was partially generated with AI assistance. It reflects the repository state at the time of writing and should be reviewed and maintained as the project evolves.
 
@@ -12,7 +15,7 @@ Django + PostgreSQL backend for a service scheduling platform. Clients create se
 | --- | --- |
 | Language | Python 3.14 |
 | Framework | Django 6.1.3 |
-| API toolkit | Django REST Framework 3.18 (configured; views are still plain Django) |
+| API toolkit | Django REST Framework 3.18 (configured; domain views are still plain Django stubs) |
 | Authentication | SimpleJWT 5.5 (access + refresh, token blacklist) |
 | Database | PostgreSQL 16 (Docker) |
 | DB driver | psycopg 3 |
@@ -48,6 +51,7 @@ POSTGRES_PASSWORD=backend
 POSTGRES_PORT=5432
 DB_HOST=localhost
 DJANGO_DEBUG=True
+DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1
 ```
 
 `.env` is ignored by Git. Never commit it.
@@ -67,6 +71,12 @@ docker compose up -d db
 
 The API is served at `http://127.0.0.1:8000/api/v1/`.
 
+### 5. Run the tests
+
+```powershell
+.\.venv\Scripts\python.exe manage.py test api -v 2
+```
+
 ## Project layout
 
 ```text
@@ -77,13 +87,21 @@ ZigZig/
 │   ├── asgi.py
 │   └── wsgi.py
 ├── api/                     # Main Django app
-│   ├── models.py            # Users, providers, catalog, requests, bookings, reviews
-│   ├── urls.py              # All API routes
-│   ├── views.py             # View stubs / placeholders
+│   ├── models.py            # v2 marketplace models
+│   ├── urls.py              # v2 API routes
+│   ├── views.py             # Auth implementation + domain stubs
+│   ├── tests.py             # 21 authentication tests
 │   ├── admin.py
 │   └── migrations/
-│       └── 0001_initial.py
+│       └── 0001_initial.py  # v2 schema
 ├── docker-compose.yml       # PostgreSQL 16 service
+├── Dockerfile               # Production image (Gunicorn)
+├── .dockerignore
+├── .github/
+│   ├── workflows/
+│   │   ├── ci.yml           # Checks + tests on push/PR
+│   │   └── cd.yml           # Publish image to GHCR on tags
+│   └── dependabot.yml       # Weekly dependency updates
 ├── requirements.txt
 ├── .env.example
 ├── manage.py
@@ -99,6 +117,10 @@ ZigZig/
 docker compose up -d db
 docker compose down
 
+# Reset the database volume (development only, no business data)
+docker compose down -v
+docker compose up -d db
+
 # Django
 .\.venv\Scripts\python.exe manage.py check
 .\.venv\Scripts\python.exe manage.py makemigrations
@@ -107,7 +129,30 @@ docker compose down
 .\.venv\Scripts\python.exe manage.py runserver
 ```
 
+## CI/CD
+
+GitHub Actions runs automatically:
+
+- **CI** (`.github/workflows/ci.yml`) on push to `main` and on pull requests: PostgreSQL
+  16 service, dependency install, `manage.py check`, missing-migration check, the
+  21-test suite, and a Docker image build.
+- **CD** (`.github/workflows/cd.yml`) on `v*` tags or manual dispatch: runs CI, then builds
+  the `Dockerfile` image and publishes it to GitHub Container Registry as
+  `ghcr.io/edubgou/zigzig`.
+
+Cut a release by pushing a tag:
+
+```powershell
+git tag v1.0.0
+git push origin v1.0.0
+```
+
+The published image runs Gunicorn as a non-root user. Supply configuration through
+environment variables (`DJANGO_SECRET_KEY`, `DJANGO_ALLOWED_HOSTS`, `POSTGRES_*`, `DB_HOST`)
+and run migrations before starting it. See [DOCUMENTATION.md](DOCUMENTATION.md#cicd-github-actions)
+for details.
+
 ## Documentation
 
-- [DOCUMENTATION.md](DOCUMENTATION.md) — architecture, environment variables, data model, complete endpoint reference, and known limitations.
-- [CONTEXT.md](CONTEXT.md) — product overview, glossary, functional requirements, pricing models, and business rules intended as context for development team.
+- [DOCUMENTATION.md](DOCUMENTATION.md) — architecture, environment variables, v2 data model, complete endpoint reference, and known limitations.
+- [CONTEXT.md](CONTEXT.md) — product overview, glossary, functional requirements, pricing models, and business rules BR01–BR26.
