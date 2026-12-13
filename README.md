@@ -5,7 +5,7 @@
 
 Django + PostgreSQL backend for a request-driven service marketplace. Clients publish service requests, providers send bids, and an accepted bid becomes a booking with upfront payment, payout after completion, and warranty tracking.
 
-> **Status:** early development. The v2 data model, initial migration, URL routing, JWT authentication and auth tests are in place. The v2 domain endpoints are registered but return `501 Not Implemented` — see [DOCUMENTATION.md](DOCUMENTATION.md) for the exact status of every endpoint.
+> **Status:** early development. The v2 data model, initial migration, URL routing, JWT authentication, provider profile CRUD and 43 API tests are in place. The remaining v2 domain endpoints are registered but return `501 Not Implemented` — see [DOCUMENTATION.md](DOCUMENTATION.md) for the exact status of every endpoint.
 
 > **AI-generated documentation:** This document was partially generated with AI assistance. It reflects the repository state at the time of writing and should be reviewed and maintained as the project evolves.
 
@@ -89,8 +89,10 @@ ZigZig/
 ├── api/                     # Main Django app
 │   ├── models.py            # v2 marketplace models
 │   ├── urls.py              # v2 API routes
-│   ├── views.py             # Auth implementation + domain stubs
-│   ├── tests.py             # 21 authentication tests
+│   ├── views.py             # Auth + provider profile implementation, domain stubs
+│   ├── serializers.py       # Provider serializers
+│   ├── permissions.py       # IsProviderAdmin
+│   ├── tests.py             # 43 API tests
 │   ├── admin.py
 │   └── migrations/
 │       └── 0001_initial.py  # v2 schema
@@ -135,7 +137,7 @@ GitHub Actions runs automatically:
 
 - **CI** (`.github/workflows/ci.yml`) on push to `main` and on pull requests: PostgreSQL
   16 service, dependency install, `manage.py check`, missing-migration check, the
-  21-test suite, and a Docker image build.
+  43-test suite, and a Docker image build.
 - **CD** (`.github/workflows/cd.yml`) on `v*` tags or manual dispatch: runs CI, then builds
   the `Dockerfile` image and publishes it to GitHub Container Registry as
   `ghcr.io/edubgou/zigzig`.
