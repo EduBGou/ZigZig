@@ -1,9 +1,8 @@
-import json
-
-from django.http import HttpRequest, JsonResponse
 from django.contrib.auth import authenticate, get_user_model
 from django.contrib.auth.password_validation import validate_password
+from django.contrib.auth.validators import UnicodeUsernameValidator
 from django.core.exceptions import ValidationError
+from django.http import HttpRequest, JsonResponse
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
@@ -24,22 +23,37 @@ def _tokens_for(user):
 @permission_classes([AllowAny])
 def register(request: HttpRequest):
     email = (request.data.get("email") or "").strip().lower()
+    username = (request.data.get("username") or "").strip()
     password = request.data.get("password") or ""
     name = (request.data.get("name") or "").strip()
 
-    if not email or not password:
-        return Response({"detail": "email and password are required."}, status=400)
+    if not email or not username or not password:
+        return Response(
+            {"detail": "email, username and password are required."},
+            status=400,
+        )
     if User.objects.filter(email=email).exists():
         return Response({"detail": "email already registered."}, status=409)
+    if User.objects.filter(username__iexact=username).exists():
+        return Response({"detail": "username already taken."}, status=409)
 
     try:
+        UnicodeUsernameValidator()(username)
         validate_password(password)
     except ValidationError as e:
         return Response({"detail": e.messages}, status=400)
 
-    user = User.objects.create_user(email=email, password=password, name=name)
+    user = User.objects.create_user(
+        email=email,
+        username=username,
+        password=password,
+        name=name,
+    )
     return Response(
-        {"user": {"id": user.id, "email": user.email}, **_tokens_for(user)},
+        {
+            "user": {"id": user.id, "email": user.email, "username": user.username},
+            **_tokens_for(user),
+        },
         status=201,
     )
 
@@ -83,10 +97,18 @@ def logout(request):
     return Response({"detail": "logged out."})
 
 
-@api_view(["GET"])
+@api_view(["GET", "PATCH"])
 @permission_classes([IsAuthenticated])
 def me(request):
-    return Response({"id": request.user.id, "email": request.user.email})
+    if request.method == "PATCH":
+        return _not_implemented(request)
+    return Response(
+        {
+            "id": request.user.id,
+            "email": request.user.email,
+            "username": request.user.username,
+        }
+    )
 
 
 # --- Catalog (public) ---
@@ -106,143 +128,166 @@ def providers(request):
     return JsonResponse([], safe=False)
 
 
-def provider_detail(request, id):
-    if request.method == "GET":
-        return JsonResponse({"id": id})
-    pass
-
-
-def provider_services(request, id):
-    if request.method == "GET":
-        return JsonResponse([], safe=False)
-    pass
-
-
 def provider_reviews(request, id):
     return JsonResponse([], safe=False)
 
 
-def provider_service_detail(request, id):
-    if request.method == "GET":
-        return JsonResponse({"id": id})
-    pass
+# --- v2 domain stubs (not implemented yet) ---
+def _not_implemented(request, **kwargs):
+    return JsonResponse({"detail": "not implemented."}, status=501)
 
 
-def availability(request, id):
-    pass
+def provider_detail(request, id):
+    return _not_implemented(request)
 
 
-# --- Provider management ---
 def provider_admins(request, id):
-    if request.method == "GET":
-        return JsonResponse([], safe=False)
+    return _not_implemented(request)
 
 
-def provider_professionals(request, id):
-    if request.method == "GET":
-        return JsonResponse([], safe=False)
+def provider_specialties(request, id):
+    return _not_implemented(request)
 
 
-def professional_schedule(request, id):
-    if request.method == "GET":
-        return JsonResponse({"professional_id": id, "schedule": []})
+def provider_service_areas(request, id):
+    return _not_implemented(request)
 
 
-def provider_teams(request, id):
-    if request.method == "GET":
-        return JsonResponse([], safe=False)
+def provider_notification_preferences(request, id):
+    return _not_implemented(request)
 
 
-def provider_executor_units(request, id):
-    if request.method == "GET":
-        return JsonResponse([], safe=False)
+def marketplace_requests(request):
+    return _not_implemented(request)
 
 
-def provider_service_pricing(request, id):
-    pass
+def marketplace_request_detail(request, id):
+    return _not_implemented(request)
 
 
-def provider_service_executor_units(request, id):
-    pass
+def matches(request):
+    return _not_implemented(request)
 
 
-# --- Requests, quotes and history ---
+def match_dismiss(request, id):
+    return _not_implemented(request)
+
+
 def service_requests(request):
-    if request.method == "GET":
-        return JsonResponse([], safe=False)
+    return _not_implemented(request)
 
 
 def service_request_detail(request, id):
-    return JsonResponse({"id": id})
-
-
-def service_request_accept(request, id):
-    pass
-
-
-def service_request_reject(request, id):
-    pass
+    return _not_implemented(request)
 
 
 def service_request_cancel(request, id):
-    pass
+    return _not_implemented(request)
 
 
 def service_request_history(request, id):
-    return JsonResponse([], safe=False)
+    return _not_implemented(request)
 
 
-def quotes(request, id):
-    if request.method == "GET":
-        return JsonResponse([], safe=False)
+def service_request_bids(request, id):
+    return _not_implemented(request)
 
 
-def quote_detail(request, id):
-    return JsonResponse({"id": id})
+def bid_detail(request, id):
+    return _not_implemented(request)
+
+
+def bid_revise(request, id):
+    return _not_implemented(request)
+
+
+def bid_withdraw(request, id):
+    return _not_implemented(request)
+
+
+def bid_accept(request, id):
+    return _not_implemented(request)
+
+
+def bid_reject(request, id):
+    return _not_implemented(request)
+
+
+def service_request_messages(request, id):
+    return _not_implemented(request)
+
+
+def bid_quotes(request, id):
+    return _not_implemented(request)
 
 
 def quote_accept(request, id):
-    pass
+    return _not_implemented(request)
 
 
 def quote_reject(request, id):
-    pass
+    return _not_implemented(request)
 
 
-# --- Bookings and reviews ---
+def booking_payments(request, id):
+    return _not_implemented(request)
+
+
+def payment_detail(request, id):
+    return _not_implemented(request)
+
+
+def booking_confirm_completion(request, id):
+    return _not_implemented(request)
+
+
+def booking_report_issue(request, id):
+    return _not_implemented(request)
+
+
+def booking_warranty_claims(request, id):
+    return _not_implemented(request)
+
+
+def warranty_claim_detail(request, id):
+    return _not_implemented(request)
+
+
+def warranty_claim_respond(request, id):
+    return _not_implemented(request)
+
+
+def warranty_claim_resolve(request, id):
+    return _not_implemented(request)
+
+
 def bookings(request):
-    return JsonResponse([], safe=False)
+    return _not_implemented(request)
 
 
 def booking_detail(request, id):
-    return JsonResponse({"id": id})
-
-
-def booking_assignments(request, id):
-    pass
+    return _not_implemented(request)
 
 
 def booking_cancel(request, id):
-    pass
+    return _not_implemented(request)
 
 
-def booking_complete(request, id):
-    pass
+def booking_mark_complete(request, id):
+    return _not_implemented(request)
 
 
 def service_request_review(request, id):
-    pass
+    return _not_implemented(request)
 
 
-# --- Notifications ---
 def notifications(request):
-    # TODO: filter by ?unread=true once notifications exist.
-    return JsonResponse([], safe=False)
+    return _not_implemented(request)
 
 
 def notification_read(request, id):
-    return JsonResponse({"id": id, "read": True})
+    return _not_implemented(request)
 
 
 def notifications_read_all(request):
-    return JsonResponse({"updated": 0})
+    return _not_implemented(request)

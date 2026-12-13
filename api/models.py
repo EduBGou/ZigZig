@@ -1,17 +1,23 @@
+"""
+ZigZig data model (v2 - request-driven marketplace with payments and service assurance).
+
+Source of truth: section 9 of the product context document.
+Business rules are referenced as BR## in comments. Rules that span several rows
+(atomic bid acceptance, payout release, matching, address privacy) belong in the
+service/view layer; the model layer only enforces what the database can enforce.
+"""
+
 from django.conf import settings
-from django.contrib.auth.models import (
-    AbstractBaseUser,
-    BaseUserManager,
-    PermissionsMixin,
-)
+from django.contrib.auth.models import AbstractBaseUser, BaseUserManager, PermissionsMixin
+from django.contrib.auth.validators import UnicodeUsernameValidator
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
+from django.db.models import F, Q
 
 
-# =============================================================================
+# --------------------------------------------------------------------------- #
 # Users
-# =============================================================================
-
+# --------------------------------------------------------------------------- #
 
 class UserManager(BaseUserManager):
     use_in_migrations = True
@@ -19,6 +25,8 @@ class UserManager(BaseUserManager):
     def _create_user(self, email, password, **extra_fields):
         if not email:
             raise ValueError("The email must be set")
+        if not extra_fields.get("username"):
+            raise ValueError("The username must be set")
         email = self.normalize_email(email)
         user = self.model(email=email, **extra_fields)
         user.set_password(password)
@@ -37,7 +45,13 @@ class UserManager(BaseUserManager):
 
 
 class User(AbstractBaseUser, PermissionsMixin):
-    # password_hash -> Django stores the hash in the built-in `password` field
+    # Django stores the password hash in the built-in `password` field.
+    # Email is the login field; username is the public handle (CONTEXT.md, section 9).
+    username = models.CharField(
+        max_length=150,
+        unique=True,
+        validators=[UnicodeUsernameValidator()],
+    )
     name = models.CharField(max_length=255)
     email = models.EmailField(unique=True)
     phone = models.CharField(max_length=30, blank=True)
@@ -50,365 +64,216 @@ class User(AbstractBaseUser, PermissionsMixin):
     objects = UserManager()
 
     USERNAME_FIELD = "email"
-    REQUIRED_FIELDS = ["name"]
+    REQUIRED_FIELDS = ["username", "name"]
 
     def __str__(self):
         return self.email
 
 
-# =============================================================================
-# Providers, professionals and teams
-# =============================================================================
+# --------------------------------------------------------------------------- #
+# Catalog
+# --------------------------------------------------------------------------- #
 
+class Service(models.Model):
+    """Platform-defined type of service. Classifies requests and drives matching."""
+
+    class Category(models.TextChoices):
+        HOME_CARE = "home_care", "Home care"
+        CLEANING_ORGANIZATION = "cleaning_organization", "Cleaning and organization"
+        BUILDING = "building", "Building"
+        INSTALLATION_MAINTENANCE = "installation_maintenance", "Installation and maintenance"
+        BACKYARD_OUTDOOR = "backyard_outdoor", "Backyard and outdoor"
+        MOVING = "moving", "Moving"
+
+    name = models.CharField(max_length=120, unique=True)
+    description = models.TextField(blank=True)
+    category = models.CharField(max_length=40, choices=Category.choices)
+
+    class Meta:
+        ordering = ["name"]
+
+    def __str__(self):
+        return self.name
+
+
+# --------------------------------------------------------------------------- #
+# Providers
+# --------------------------------------------------------------------------- #
 
 class Provider(models.Model):
+    """
+    Individual professional or company that bids on requests.
+    Staff, teams and schedules are managed outside ZigZig and are not modeled.
+    """
+
     class Type(models.TextChoices):
         INDIVIDUAL = "individual", "Individual"
         COMPANY = "company", "Company"
 
-    name = models.CharField(max_length=255)
+    name = models.CharField(max_length=150)
     type = models.CharField(max_length=20, choices=Type.choices)
+    description = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
 
     def __str__(self):
         return self.name
 
 
 class ProviderAdmin(models.Model):
-    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="provider_admins")
+    """Users who manage the provider, bid for it and receive its alerts."""
+
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="provider_admin_roles")
     provider = models.ForeignKey(Provider, on_delete=models.CASCADE, related_name="admins")
 
     class Meta:
         constraints = [
-            models.UniqueConstraint(fields=["user", "provider"], name="unique_provider_admin"),
+            models.UniqueConstraint(fields=["user", "provider"], name="uniq_provider_admin_user_provider"),
         ]
 
     def __str__(self):
-        return f"{self.user} admin of {self.provider}"
+        return f"{self.user} -> {self.provider}"
 
 
-class Professional(models.Model):
-    class Status(models.TextChoices):
-        ACTIVE = "active", "Active"
-        INACTIVE = "inactive", "Inactive"
+class ProviderSpecialty(models.Model):
+    """Catalog service a provider declares it can perform. Drives matching (BR01)."""
 
-    user = models.OneToOneField(User, on_delete=models.CASCADE, related_name="professional")
-    status = models.CharField(max_length=20, choices=Status.choices, default=Status.ACTIVE)
-
-    def __str__(self):
-        return str(self.user)
-
-
-class EmploymentRelationship(models.Model):
-    professional = models.ForeignKey(
-        Professional, on_delete=models.CASCADE, related_name="employments"
-    )
-    provider = models.ForeignKey(Provider, on_delete=models.CASCADE, related_name="employments")
-    start_time = models.DateTimeField()
-    end_time = models.DateTimeField(null=True, blank=True)
-
-    def __str__(self):
-        return f"{self.professional} @ {self.provider}"
-
-
-class WorkingSchedule(models.Model):
-    class Weekday(models.IntegerChoices):
-        MONDAY = 0, "Monday"
-        TUESDAY = 1, "Tuesday"
-        WEDNESDAY = 2, "Wednesday"
-        THURSDAY = 3, "Thursday"
-        FRIDAY = 4, "Friday"
-        SATURDAY = 5, "Saturday"
-        SUNDAY = 6, "Sunday"
-
-    professional = models.ForeignKey(
-        Professional, on_delete=models.CASCADE, related_name="working_schedules"
-    )
-    weekday = models.PositiveSmallIntegerField(choices=Weekday.choices)
-    start_time = models.TimeField()
-    end_time = models.TimeField()
-
-    def __str__(self):
-        return f"{self.professional} - {self.get_weekday_display()}"
-
-
-class Team(models.Model):
-    class Status(models.TextChoices):
-        ACTIVE = "active", "Active"
-        INACTIVE = "inactive", "Inactive"
-
-    name = models.CharField(max_length=255)
-    provider = models.ForeignKey(Provider, on_delete=models.CASCADE, related_name="teams")
-    status = models.CharField(max_length=20, choices=Status.choices, default=Status.ACTIVE)
-
-    def __str__(self):
-        return self.name
-
-
-class ExecutorUnit(models.Model):
-    class Type(models.TextChoices):
-        INDIVIDUAL = "individual", "Individual"
-        TEAM = "team", "Team"
-
-    class Status(models.TextChoices):
-        ACTIVE = "active", "Active"
-        INACTIVE = "inactive", "Inactive"
-
-    provider = models.ForeignKey(Provider, on_delete=models.CASCADE, related_name="executor_units")
-    type = models.CharField(max_length=20, choices=Type.choices)
-    team = models.ForeignKey(
-        Team, on_delete=models.SET_NULL, null=True, blank=True, related_name="executor_units"
-    )
-    priority = models.PositiveIntegerField(default=0)
-    status = models.CharField(max_length=20, choices=Status.choices, default=Status.ACTIVE)
-
-    def __str__(self):
-        return f"{self.provider} - {self.type} #{self.pk}"
-
-
-# =============================================================================
-# Catalog
-# =============================================================================
-
-
-class Service(models.Model):
-    class Category(models.TextChoices):
-        HOME_CARE = "home_care", "Home Care"
-        CLEANING_ORGANIZATION = "cleaning_organization", "Cleaning and Organization"
-        BUILDING = "building", "Building"
-        INSTALLATION_MAINTENANCE = "installation_maintenance", "Installation and Maintenance"
-        BACKYARD_OUTDOOR = "backyard_outdoor", "Backyard and Outdoor"
-        MOVING = "moving", "Moving"
-
-    name = models.CharField(max_length=255)
-    description = models.TextField(blank=True)
-    category = models.CharField(max_length=40, choices=Category.choices)
-
-    def __str__(self):
-        return self.name
-
-
-class PricingModel(models.TextChoices):
-    HOURLY = "hourly", "Hourly"
-    BUDGET = "budget", "Budget"
-    FIXED = "fixed", "Fixed"
-
-
-class ProviderService(models.Model):
-    class AcceptanceMode(models.TextChoices):
-        AUTOMATIC = "automatic", "Automatic"
-        MANUAL = "manual", "Manual"
-
-    provider = models.ForeignKey(Provider, on_delete=models.CASCADE, related_name="provider_services")
-    service = models.ForeignKey(Service, on_delete=models.CASCADE, related_name="provider_services")
-    pricing_model = models.CharField(max_length=20, choices=PricingModel.choices)
-    acceptance_mode = models.CharField(max_length=20, choices=AcceptanceMode.choices)
-    min_notice = models.PositiveIntegerField(help_text="Minimum notice, in minutes.")
-    max_booking_horizon = models.PositiveIntegerField(
-        help_text="How far ahead a booking can be made, in days."
-    )
+    provider = models.ForeignKey(Provider, on_delete=models.CASCADE, related_name="specialties")
+    service = models.ForeignKey(Service, on_delete=models.CASCADE, related_name="provider_specialties")
 
     class Meta:
+        verbose_name_plural = "provider specialties"
         constraints = [
-            models.UniqueConstraint(fields=["provider", "service"], name="unique_provider_service"),
+            models.UniqueConstraint(fields=["provider", "service"], name="uniq_provider_specialty"),
         ]
 
     def __str__(self):
         return f"{self.provider} - {self.service}"
 
 
-class ServiceExecutorUnit(models.Model):
-    provider_service = models.ForeignKey(
-        ProviderService, on_delete=models.CASCADE, related_name="service_executor_units"
-    )
-    executor_unit = models.ForeignKey(
-        ExecutorUnit, on_delete=models.CASCADE, related_name="service_executor_units"
-    )
+class ProviderServiceArea(models.Model):
+    """City and state where a provider takes jobs. Drives matching (BR01)."""
+
+    provider = models.ForeignKey(Provider, on_delete=models.CASCADE, related_name="service_areas")
+    city = models.CharField(max_length=100)
+    state = models.CharField(max_length=2)
 
     class Meta:
         constraints = [
-            models.UniqueConstraint(
-                fields=["provider_service", "executor_unit"], name="unique_service_executor_unit"
-            ),
+            models.UniqueConstraint(fields=["provider", "city", "state"], name="uniq_provider_service_area"),
+        ]
+        indexes = [
+            models.Index(fields=["state", "city"], name="idx_area_state_city"),
         ]
 
     def __str__(self):
-        return f"{self.provider_service} / {self.executor_unit}"
+        return f"{self.provider} - {self.city}/{self.state}"
 
 
-# =============================================================================
-# Pricing
-# =============================================================================
+class NotificationPreference(models.Model):
+    """Alert settings for match notifications (BR02, BR05)."""
 
+    class Frequency(models.TextChoices):
+        INSTANT = "instant", "Instant"
+        DAILY_DIGEST = "daily_digest", "Daily digest"
+        WEEKLY_DIGEST = "weekly_digest", "Weekly digest"
 
-class PricingConfiguration(models.Model):
-    provider_service = models.OneToOneField(
-        ProviderService, on_delete=models.CASCADE, related_name="pricing_configuration"
-    )
-    pricing_model = models.CharField(max_length=20, choices=PricingModel.choices)
-
-    def __str__(self):
-        return f"{self.provider_service} ({self.pricing_model})"
-
-
-class HourlyPricing(models.Model):
-    pricing_configuration = models.OneToOneField(
-        PricingConfiguration, on_delete=models.CASCADE, related_name="hourly_pricing"
-    )
-    hourly_rate = models.DecimalField(max_digits=10, decimal_places=2)
-    min_hours = models.PositiveIntegerField(default=1)
-    max_hours = models.PositiveIntegerField(null=True, blank=True)
-    buffer_time = models.PositiveIntegerField(default=0, help_text="In minutes.")
+    provider = models.OneToOneField(Provider, on_delete=models.CASCADE, related_name="notification_preference")
+    is_active = models.BooleanField(default=True)
+    frequency = models.CharField(max_length=20, choices=Frequency.choices, default=Frequency.INSTANT)
+    channel_in_app = models.BooleanField(default=True)
+    channel_email = models.BooleanField(default=True)
+    channel_push = models.BooleanField(default=False)
+    min_budget = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
+    keywords = models.JSONField(default=list, blank=True)  # list of strings
 
     def __str__(self):
-        return f"Hourly {self.hourly_rate}"
+        return f"Alerts for {self.provider}"
 
 
-class BudgetPricing(models.Model):
-    pricing_configuration = models.OneToOneField(
-        PricingConfiguration, on_delete=models.CASCADE, related_name="budget_pricing"
-    )
-    visit_fee = models.DecimalField(max_digits=10, decimal_places=2)
-    deductible_visit_fee = models.BooleanField(
-        default=False, help_text="Visit fee is deducted from the final price if the quote is accepted."
-    )
-    visit_duration = models.PositiveIntegerField(help_text="In minutes.")
-
-    def __str__(self):
-        return f"Budget visit fee {self.visit_fee}"
-
-
-class FixedPricing(models.Model):
-    pricing_configuration = models.OneToOneField(
-        PricingConfiguration, on_delete=models.CASCADE, related_name="fixed_pricing"
-    )
-    price = models.DecimalField(max_digits=10, decimal_places=2)
-    duration = models.PositiveIntegerField(help_text="In minutes.")
-    buffer_time = models.PositiveIntegerField(default=0, help_text="In minutes.")
-    conditions = models.TextField(blank=True)
-
-    def __str__(self):
-        return f"Fixed {self.price}"
-
-
-# =============================================================================
-# Requests, quotes and bookings
-# =============================================================================
-
+# --------------------------------------------------------------------------- #
+# Requests
+# --------------------------------------------------------------------------- #
 
 class ServiceRequest(models.Model):
+    """The Client's published proposal. Exact address is exposed only after award (BR15)."""
+
     class Status(models.TextChoices):
-        PENDING = "pending", "Pending"
-        QUOTED = "quoted", "Quoted"
-        ACCEPTED = "accepted", "Accepted"
-        REJECTED = "rejected", "Rejected"
+        OPEN = "open", "Open"
+        AWARDED = "awarded", "Awarded"
+        COMPLETED = "completed", "Completed"
         CANCELLED = "cancelled", "Cancelled"
         EXPIRED = "expired", "Expired"
-        COMPLETED = "completed", "Completed"
 
-    client = models.ForeignKey(
-        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="service_requests"
-    )
-    provider_service = models.ForeignKey(
-        ProviderService, on_delete=models.PROTECT, related_name="service_requests"
-    )
-    description = models.TextField(blank=True)
-    requested_start_datetime = models.DateTimeField()
-    requested_end_datetime = models.DateTimeField()
-    status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING)
+    client = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="service_requests")
+    service = models.ForeignKey(Service, on_delete=models.PROTECT, related_name="service_requests")
+    title = models.CharField(max_length=200)
+    description = models.TextField()
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.OPEN, db_index=True)
+
+    # Public location (marketplace view)
+    city = models.CharField(max_length=100)
+    state = models.CharField(max_length=2)
+    neighborhood = models.CharField(max_length=100, blank=True)
+
+    # Private location (owner and awarded provider only)
+    postal_code = models.CharField(max_length=10, blank=True)
+    address_line = models.CharField(max_length=255)
+    latitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
+    longitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
+
+    budget_min = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
+    budget_max = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
+    flexible_schedule = models.BooleanField(default=False)
+
+    expires_at = models.DateTimeField()
     created_at = models.DateTimeField(auto_now_add=True)
-    expires_at = models.DateTimeField(null=True, blank=True)
-
-    def __str__(self):
-        return f"Request #{self.pk} ({self.status})"
-
-
-class Quote(models.Model):
-    class Status(models.TextChoices):
-        DRAFT = "draft", "Draft"
-        SENT = "sent", "Sent"
-        ACCEPTED = "accepted", "Accepted"
-        REJECTED = "rejected", "Rejected"
-        EXPIRED = "expired", "Expired"
-
-    service_request = models.ForeignKey(
-        ServiceRequest, on_delete=models.CASCADE, related_name="quotes"
-    )
-    version = models.PositiveIntegerField(default=1)
-    description = models.TextField(blank=True)
-    price = models.DecimalField(max_digits=10, decimal_places=2)
-    duration = models.PositiveIntegerField(help_text="In minutes.")
-    status = models.CharField(max_length=20, choices=Status.choices, default=Status.DRAFT)
-    created_at = models.DateTimeField(auto_now_add=True)
-    expires_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
+        ordering = ["-created_at"]
         constraints = [
-            models.UniqueConstraint(
-                fields=["service_request", "version"], name="unique_quote_version"
+            models.CheckConstraint(
+                condition=Q(budget_min__isnull=True) | Q(budget_max__isnull=True) | Q(budget_max__gte=F("budget_min")),
+                name="request_budget_max_gte_min",
             ),
+        ]
+        indexes = [
+            models.Index(fields=["status", "service"], name="idx_request_status_service"),
+            models.Index(fields=["state", "city"], name="idx_request_state_city"),
+            models.Index(fields=["expires_at"], name="idx_request_expires_at"),
         ]
 
     def __str__(self):
-        return f"Quote v{self.version} for request #{self.service_request_id}"
+        return self.title
 
 
-class QuoteItem(models.Model):
-    quote = models.ForeignKey(Quote, on_delete=models.CASCADE, related_name="items")
-    description = models.CharField(max_length=255)
-    quantity = models.PositiveIntegerField(default=1)
-    unit_price = models.DecimalField(max_digits=10, decimal_places=2)
+class RequestTimeWindow(models.Model):
+    """Client's preferred windows. Ignored when the request has flexible_schedule."""
 
-    def __str__(self):
-        return f"{self.quantity} x {self.description}"
-
-
-class Booking(models.Model):
-    class Status(models.TextChoices):
-        SCHEDULED = "scheduled", "Scheduled"
-        IN_PROGRESS = "in_progress", "In progress"
-        COMPLETED = "completed", "Completed"
-        CANCELLED = "cancelled", "Cancelled"
-
-    request = models.ForeignKey(ServiceRequest, on_delete=models.CASCADE, related_name="bookings")
-    start_datetime = models.DateTimeField()
-    end_datetime = models.DateTimeField()
-    status = models.CharField(max_length=20, choices=Status.choices, default=Status.SCHEDULED)
-
-    def __str__(self):
-        return f"Booking #{self.pk} ({self.status})"
-
-
-class BookingAssignment(models.Model):
-    booking = models.ForeignKey(Booking, on_delete=models.CASCADE, related_name="assignments")
-    executor_unit = models.ForeignKey(
-        ExecutorUnit, on_delete=models.PROTECT, related_name="booking_assignments"
-    )
+    service_request = models.ForeignKey(ServiceRequest, on_delete=models.CASCADE, related_name="time_windows")
+    window_start = models.DateTimeField()
+    window_end = models.DateTimeField()
 
     class Meta:
+        ordering = ["window_start"]
         constraints = [
-            models.UniqueConstraint(
-                fields=["booking", "executor_unit"], name="unique_booking_assignment"
-            ),
+            models.CheckConstraint(condition=Q(window_end__gt=F("window_start")), name="window_end_after_start"),
         ]
 
-    def __str__(self):
-        return f"{self.booking} -> {self.executor_unit}"
+
+class RequestAttachment(models.Model):
+    """Photos and documents attached to a request."""
+
+    service_request = models.ForeignKey(ServiceRequest, on_delete=models.CASCADE, related_name="attachments")
+    file = models.FileField(upload_to="request_attachments/")
+    caption = models.CharField(max_length=200, blank=True)
 
 
 class RequestStatusHistory(models.Model):
-    service_request = models.ForeignKey(
-        ServiceRequest, on_delete=models.CASCADE, related_name="status_history"
-    )
-    previous_status = models.CharField(
-        max_length=20, choices=ServiceRequest.Status.choices, blank=True
-    )
+    service_request = models.ForeignKey(ServiceRequest, on_delete=models.CASCADE, related_name="status_history")
+    previous_status = models.CharField(max_length=20, choices=ServiceRequest.Status.choices, blank=True)
     new_status = models.CharField(max_length=20, choices=ServiceRequest.Status.choices)
     changed_by = models.ForeignKey(
-        settings.AUTH_USER_MODEL,
-        on_delete=models.SET_NULL,
-        null=True,
-        blank=True,
-        related_name="request_status_changes",
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
     )
     changed_at = models.DateTimeField(auto_now_add=True)
 
@@ -416,51 +281,295 @@ class RequestStatusHistory(models.Model):
         ordering = ["-changed_at"]
         verbose_name_plural = "request status history"
 
-    def __str__(self):
-        return f"#{self.service_request_id}: {self.previous_status} -> {self.new_status}"
 
+# --------------------------------------------------------------------------- #
+# Bids, quotes and messages
+# --------------------------------------------------------------------------- #
 
-# =============================================================================
-# Feedback and notifications
-# =============================================================================
+class Bid(models.Model):
+    """
+    A Provider's response to a request. Revising creates a new version and marks the
+    previous one `superseded` (BR9). The proposed schedule is checked against no calendar (BR10).
+    For Budget bids, `price` stays empty until a quote is registered; the proposed
+    start/end then describe the technical visit.
+    """
 
+    class PricingModel(models.TextChoices):
+        FIXED = "fixed", "Fixed price (Preço Fixo)"
+        BUDGET = "budget", "Budget (Orçamento)"
 
-class Review(models.Model):
-    client = models.ForeignKey(
-        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="reviews"
-    )
-    service_request = models.OneToOneField(
-        ServiceRequest, on_delete=models.CASCADE, related_name="review"
-    )
-    rating = models.PositiveSmallIntegerField(
-        validators=[MinValueValidator(1), MaxValueValidator(5)]
-    )
-    comment = models.TextField(blank=True)
+    class Status(models.TextChoices):
+        SUBMITTED = "submitted", "Submitted"
+        ACCEPTED = "accepted", "Accepted"
+        REJECTED = "rejected", "Rejected"
+        WITHDRAWN = "withdrawn", "Withdrawn"
+        EXPIRED = "expired", "Expired"
+        SUPERSEDED = "superseded", "Superseded"
+
+    service_request = models.ForeignKey(ServiceRequest, on_delete=models.CASCADE, related_name="bids")
+    provider = models.ForeignKey(Provider, on_delete=models.PROTECT, related_name="bids")
+    version = models.PositiveIntegerField(default=1)
+    pricing_model = models.CharField(max_length=10, choices=PricingModel.choices)
+
+    price = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
+    visit_fee = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
+    deductible_visit_fee = models.BooleanField(default=False)
+
+    proposed_start = models.DateTimeField()
+    proposed_end = models.DateTimeField()
+    conditions = models.TextField(blank=True)
+    warranty_terms = models.TextField(blank=True)  # explicit "no warranty" statement when applicable (BR24)
+    message = models.TextField(blank=True)
+
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.SUBMITTED, db_index=True)
     created_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["service_request", "provider", "version"], name="uniq_bid_request_provider_version"
+            ),
+            # BR9: at most one active bid per (request, provider)
+            models.UniqueConstraint(
+                fields=["service_request", "provider"],
+                condition=Q(status="submitted"),
+                name="uniq_active_bid_per_request_provider",
+            ),
+            models.CheckConstraint(condition=Q(proposed_end__gt=F("proposed_start")), name="bid_end_after_start"),
+            models.CheckConstraint(
+                condition=Q(pricing_model="budget") | Q(price__isnull=False),
+                name="bid_fixed_requires_price",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["service_request", "status"], name="idx_bid_request_status"),
+        ]
 
     def __str__(self):
-        return f"Review {self.rating}/5 for request #{self.service_request_id}"
+        return f"Bid {self.pk} by {self.provider} (v{self.version})"
+
+
+class Quote(models.Model):
+    """Final price, scope and duration registered after a technical visit (Budget bids only)."""
+
+    class Status(models.TextChoices):
+        DRAFT = "draft", "Draft"
+        SENT = "sent", "Sent"
+        ACCEPTED = "accepted", "Accepted"
+        REJECTED = "rejected", "Rejected"
+        EXPIRED = "expired", "Expired"
+
+    bid = models.ForeignKey(Bid, on_delete=models.CASCADE, related_name="quotes")
+    version = models.PositiveIntegerField(default=1)
+    description = models.TextField()
+    price = models.DecimalField(max_digits=10, decimal_places=2)
+    duration = models.DurationField(null=True, blank=True)
+    warranty_terms = models.TextField(blank=True)
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.DRAFT)
+    created_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(fields=["bid", "version"], name="uniq_quote_bid_version"),
+        ]
+
+    def __str__(self):
+        return f"Quote {self.pk} for bid {self.bid_id} (v{self.version})"
+
+
+class QuoteItem(models.Model):
+    quote = models.ForeignKey(Quote, on_delete=models.CASCADE, related_name="items")
+    description = models.CharField(max_length=255)
+    quantity = models.DecimalField(max_digits=8, decimal_places=2, default=1, validators=[MinValueValidator(0)])
+    unit_price = models.DecimalField(max_digits=10, decimal_places=2, validators=[MinValueValidator(0)])
+
+
+class Message(models.Model):
+    """Thread identified by (service_request, provider): Client <-> one bidding provider."""
+
+    service_request = models.ForeignKey(ServiceRequest, on_delete=models.CASCADE, related_name="messages")
+    provider = models.ForeignKey(Provider, on_delete=models.CASCADE, related_name="messages")
+    sender = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="sent_messages")
+    body = models.TextField()
+    sent_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["sent_at"]
+        indexes = [
+            models.Index(fields=["service_request", "provider", "sent_at"], name="idx_message_thread"),
+        ]
+
+
+# --------------------------------------------------------------------------- #
+# Matching and notifications
+# --------------------------------------------------------------------------- #
+
+class RequestMatch(models.Model):
+    """
+    Request fits a provider's specialties, areas and alert filters (BR01-BR02).
+    At most one per (request, provider) (BR04); created by the idempotent matching job.
+    """
+
+    service_request = models.ForeignKey(ServiceRequest, on_delete=models.CASCADE, related_name="matches")
+    provider = models.ForeignKey(Provider, on_delete=models.CASCADE, related_name="matches")
+    matched_at = models.DateTimeField(auto_now_add=True)
+    notified_at = models.DateTimeField(null=True, blank=True)
+    viewed_at = models.DateTimeField(null=True, blank=True)
+    dismissed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-matched_at"]
+        constraints = [
+            models.UniqueConstraint(fields=["service_request", "provider"], name="uniq_match_request_provider"),
+        ]
+        indexes = [
+            models.Index(fields=["provider", "dismissed_at"], name="idx_match_provider_dismissed"),
+        ]
 
 
 class Notification(models.Model):
     class Type(models.TextChoices):
-        REQUEST = "request", "Request"
+        REQUEST_MATCH = "request_match", "Request match"
+        BID = "bid", "Bid"
         QUOTE = "quote", "Quote"
         BOOKING = "booking", "Booking"
+        PAYMENT = "payment", "Payment"
+        WARRANTY_CLAIM = "warranty_claim", "Warranty claim"
+        MESSAGE = "message", "Message"
         REVIEW = "review", "Review"
         SYSTEM = "system", "System"
 
-    recipient_user = models.ForeignKey(
-        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="notifications"
-    )
-    title = models.CharField(max_length=255)
+    recipient_user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="notifications")
+    title = models.CharField(max_length=200)
     message = models.TextField()
-    type = models.CharField(max_length=20, choices=Type.choices, default=Type.SYSTEM)
+    type = models.CharField(max_length=20, choices=Type.choices)
     created_at = models.DateTimeField(auto_now_add=True)
     read_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["recipient_user", "read_at"], name="idx_notification_unread"),
+        ]
+
+
+# --------------------------------------------------------------------------- #
+# Bookings, payments, warranty and feedback
+# --------------------------------------------------------------------------- #
+
+class Booking(models.Model):
+    """
+    Created only by accepting a bid or a quote (BR11). Records the agreement and blocks
+    no calendar (BR10, BR17). For Budget bids, visit and execution are separate bookings (BR19).
+    """
+
+    class Kind(models.TextChoices):
+        VISIT = "visit", "Visit"
+        EXECUTION = "execution", "Execution"
+
+    class Status(models.TextChoices):
+        SCHEDULED = "scheduled", "Scheduled"
+        IN_PROGRESS = "in_progress", "In progress"
+        AWAITING_CLIENT_CONFIRMATION = "awaiting_client_confirmation", "Awaiting client confirmation"
+        COMPLETED = "completed", "Completed"
+        CANCELLED = "cancelled", "Cancelled"
+        DISPUTED = "disputed", "Disputed"
+
+    service_request = models.ForeignKey(ServiceRequest, on_delete=models.PROTECT, related_name="bookings")
+    bid = models.ForeignKey(Bid, on_delete=models.PROTECT, related_name="bookings")
+    quote = models.ForeignKey(Quote, null=True, blank=True, on_delete=models.PROTECT, related_name="bookings")
+    kind = models.CharField(max_length=20, choices=Kind.choices, default=Kind.EXECUTION)
+    start_datetime = models.DateTimeField()
+    end_datetime = models.DateTimeField()
+    status = models.CharField(max_length=40, choices=Status.choices, default=Status.SCHEDULED, db_index=True)
+    warranty_terms = models.TextField(blank=True)  # copied from the accepted bid or quote (BR24)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-start_datetime"]
+        constraints = [
+            models.UniqueConstraint(fields=["bid", "kind"], name="uniq_booking_bid_kind"),
+            models.CheckConstraint(condition=Q(end_datetime__gt=F("start_datetime")), name="booking_end_after_start"),
+        ]
 
     def __str__(self):
-        return self.title
+        return f"Booking {self.pk} ({self.kind})"
+
+
+class Payment(models.Model):
+    """
+    Client's upfront payment and later Provider payout, tied to a visit or execution booking.
+    Payout is released only after completion is confirmed and no issue is pending (BR22, BR23).
+    """
+
+    class Status(models.TextChoices):
+        PENDING = "pending", "Pending"
+        PAID = "paid", "Paid"
+        HELD = "held", "Held"
+        RELEASED = "released", "Released"
+        REFUNDED = "refunded", "Refunded"
+        DISPUTED = "disputed", "Disputed"
+
+    booking = models.ForeignKey(Booking, on_delete=models.PROTECT, related_name="payments")
+    client = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="payments_made")
+    provider = models.ForeignKey(Provider, on_delete=models.PROTECT, related_name="payments_received")
+    amount = models.DecimalField(max_digits=10, decimal_places=2, validators=[MinValueValidator(0)])
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING, db_index=True)
+    payment_provider_reference = models.CharField(max_length=255, blank=True)
+    paid_at = models.DateTimeField(null=True, blank=True)
+    released_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"Payment {self.pk} ({self.status})"
+
+
+class WarrantyClaim(models.Model):
+    """Claim against the warranty terms recorded on the booking (BR25)."""
+
+    class Status(models.TextChoices):
+        SUBMITTED = "submitted", "Submitted"
+        UNDER_REVIEW = "under_review", "Under review"
+        RESOLVED = "resolved", "Resolved"
+        REJECTED = "rejected", "Rejected"
+
+    booking = models.ForeignKey(Booking, on_delete=models.PROTECT, related_name="warranty_claims")
+    client = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="warranty_claims")
+    description = models.TextField()
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.SUBMITTED)
+    provider_response = models.TextField(blank=True)
+    resolution = models.TextField(blank=True)
+    submitted_at = models.DateTimeField(auto_now_add=True)
+    resolved_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-submitted_at"]
+
+
+class WarrantyClaimAttachment(models.Model):
+    """Evidence attached to a warranty claim."""
+
+    warranty_claim = models.ForeignKey(WarrantyClaim, on_delete=models.CASCADE, related_name="attachments")
+    file = models.FileField(upload_to="warranty_claims/")
+    caption = models.CharField(max_length=200, blank=True)
+
+
+class Review(models.Model):
+    """One review per completed request; the Client rates the Provider."""
+
+    client = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="reviews")
+    service_request = models.OneToOneField(ServiceRequest, on_delete=models.CASCADE, related_name="review")
+    provider = models.ForeignKey(Provider, on_delete=models.CASCADE, related_name="reviews")
+    rating = models.PositiveSmallIntegerField(validators=[MinValueValidator(1), MaxValueValidator(5)])
+    comment = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
