@@ -4,6 +4,8 @@ from rest_framework import status
 from rest_framework.test import APITestCase
 from rest_framework_simplejwt.tokens import RefreshToken
 
+from .models import Provider, ProviderAdmin
+
 User = get_user_model()
 
 PASSWORD = "Str0ng-Passw0rd!"
@@ -286,3 +288,342 @@ class CurrentUserTests(AuthTestBase):
         )
 
         self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+
+class ProviderTestBase(AuthTestBase):
+    def create_provider(
+        self,
+        user,
+        name="Acme Services",
+        provider_type="company",
+        description="Home and garden services.",
+    ):
+        provider = Provider.objects.create(
+            name=name,
+            type=provider_type,
+            description=description,
+        )
+        ProviderAdmin.objects.create(provider=provider, user=user)
+        return provider
+
+    def authenticate(self, user):
+        self.client.force_authenticate(user=user)
+
+
+class ProviderRegistrationTests(ProviderTestBase):
+    def test_create_provider_requires_authentication(self):
+        response = self.client.post(
+            reverse("providers"),
+            {
+                "name": "Acme Services",
+                "type": "company",
+                "description": "Home and garden services.",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertEqual(Provider.objects.count(), 0)
+
+    def test_authenticated_user_registers_provider_and_becomes_admin(self):
+        user = self.create_user(email="owner@example.com", username="owner")
+        self.authenticate(user)
+
+        response = self.client.post(
+            reverse("providers"),
+            {
+                "name": "Acme Services",
+                "type": "company",
+                "description": "Home and garden services.",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        provider = Provider.objects.get()
+        self.assertEqual(provider.name, "Acme Services")
+        self.assertEqual(provider.type, Provider.Type.COMPANY)
+        self.assertEqual(provider.description, "Home and garden services.")
+        self.assertTrue(
+            ProviderAdmin.objects.filter(provider=provider, user=user).exists()
+        )
+        self.assertEqual(response.data["admins"][0]["user"]["username"], "owner")
+
+    def test_register_individual_provider(self):
+        user = self.create_user(email="solo@example.com", username="solo")
+        self.authenticate(user)
+
+        response = self.client.post(
+            reverse("providers"),
+            {
+                "name": "Solo Gardener",
+                "type": "individual",
+                "description": "Independent gardener.",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(Provider.objects.get().type, Provider.Type.INDIVIDUAL)
+
+    def test_create_provider_requires_name_description_and_valid_type(self):
+        user = self.create_user()
+        self.authenticate(user)
+
+        response = self.client.post(
+            reverse("providers"),
+            {"type": "company", "description": "No name."},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("name", response.data)
+
+        response = self.client.post(
+            reverse("providers"),
+            {"name": "No Description", "type": "company"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("description", response.data)
+
+        response = self.client.post(
+            reverse("providers"),
+            {"name": "Bad Type", "type": "freelance", "description": "Invalid."},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("type", response.data)
+        self.assertEqual(Provider.objects.count(), 0)
+
+    def test_provider_list_is_public(self):
+        self.create_provider(self.create_user())
+        self.client.force_authenticate(user=None)
+
+        response = self.client.get(reverse("providers"))
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data), 1)
+        self.assertEqual(response.data[0]["name"], "Acme Services")
+
+    def test_provider_detail_is_public(self):
+        provider = self.create_provider(self.create_user())
+        self.client.force_authenticate(user=None)
+
+        response = self.client.get(reverse("provider-detail", args=[provider.id]))
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["id"], provider.id)
+        self.assertEqual(response.data["admins"][0]["user"]["username"], "client")
+
+
+class ProviderUpdateDeleteTests(ProviderTestBase):
+    def setUp(self):
+        self.admin = self.create_user(email="admin@example.com", username="admin")
+        self.provider = self.create_provider(self.admin)
+
+    def test_provider_admin_updates_profile(self):
+        self.authenticate(self.admin)
+
+        response = self.client.patch(
+            reverse("provider-detail", args=[self.provider.id]),
+            {"name": "Renamed Co", "description": "Updated description."},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.provider.refresh_from_db()
+        self.assertEqual(self.provider.name, "Renamed Co")
+        self.assertEqual(self.provider.description, "Updated description.")
+
+    def test_non_admin_cannot_update_profile(self):
+        other = self.create_user(email="other@example.com", username="other")
+        self.authenticate(other)
+
+        response = self.client.patch(
+            reverse("provider-detail", args=[self.provider.id]),
+            {"name": "Hijacked"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.provider.refresh_from_db()
+        self.assertEqual(self.provider.name, "Acme Services")
+
+    def test_update_requires_authentication(self):
+        self.client.force_authenticate(user=None)
+
+        response = self.client.patch(
+            reverse("provider-detail", args=[self.provider.id]),
+            {"name": "Anonymous"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_unknown_provider_returns_404(self):
+        self.authenticate(self.admin)
+
+        response = self.client.patch(
+            reverse("provider-detail", args=[9999]),
+            {"name": "Missing"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_provider_admin_deletes_profile(self):
+        self.authenticate(self.admin)
+
+        response = self.client.delete(
+            reverse("provider-detail", args=[self.provider.id])
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertFalse(Provider.objects.filter(pk=self.provider.id).exists())
+
+    def test_non_admin_cannot_delete_profile(self):
+        other = self.create_user(email="other@example.com", username="other")
+        self.authenticate(other)
+
+        response = self.client.delete(
+            reverse("provider-detail", args=[self.provider.id])
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertTrue(Provider.objects.filter(pk=self.provider.id).exists())
+
+
+class ProviderAdminManagementTests(ProviderTestBase):
+    def setUp(self):
+        self.admin = self.create_user(email="admin@example.com", username="admin")
+        self.provider = self.create_provider(self.admin)
+        self.other = self.create_user(email="other@example.com", username="other")
+
+    def test_admins_are_publicly_listed_by_username(self):
+        self.client.force_authenticate(user=None)
+
+        response = self.client.get(
+            reverse("provider-admins", args=[self.provider.id])
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data), 1)
+        self.assertEqual(response.data[0]["user"]["username"], "admin")
+
+    def test_provider_admin_adds_admin_by_user_id(self):
+        self.authenticate(self.admin)
+
+        response = self.client.post(
+            reverse("provider-admins", args=[self.provider.id]),
+            {"user_id": self.other.id},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertTrue(
+            ProviderAdmin.objects.filter(
+                provider=self.provider, user=self.other
+            ).exists()
+        )
+
+    def test_provider_admin_adds_admin_by_email(self):
+        self.authenticate(self.admin)
+
+        response = self.client.post(
+            reverse("provider-admins", args=[self.provider.id]),
+            {"email": "OTHER@example.com"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response.data["user"]["username"], "other")
+
+    def test_non_admin_cannot_add_admin(self):
+        self.authenticate(self.other)
+
+        response = self.client.post(
+            reverse("provider-admins", args=[self.provider.id]),
+            {"user_id": self.other.id},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_cannot_add_duplicate_admin(self):
+        self.authenticate(self.admin)
+
+        response = self.client.post(
+            reverse("provider-admins", args=[self.provider.id]),
+            {"user_id": self.admin.id},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(response.data["detail"], "user is already a provider admin.")
+
+    def test_cannot_add_unknown_user(self):
+        self.authenticate(self.admin)
+
+        response = self.client.post(
+            reverse("provider-admins", args=[self.provider.id]),
+            {"email": "missing@example.com"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_provider_admin_removes_admin(self):
+        ProviderAdmin.objects.create(provider=self.provider, user=self.other)
+        self.authenticate(self.admin)
+
+        response = self.client.delete(
+            f"{reverse('provider-admins', args=[self.provider.id])}"
+            f"?user_id={self.other.id}"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertFalse(
+            ProviderAdmin.objects.filter(
+                provider=self.provider, user=self.other
+            ).exists()
+        )
+
+    def test_cannot_remove_last_admin(self):
+        self.authenticate(self.admin)
+
+        response = self.client.delete(
+            f"{reverse('provider-admins', args=[self.provider.id])}"
+            f"?user_id={self.admin.id}"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(
+            response.data["detail"],
+            "provider must keep at least one admin.",
+        )
+        self.assertTrue(
+            ProviderAdmin.objects.filter(
+                provider=self.provider, user=self.admin
+            ).exists()
+        )
+
+    def test_cannot_remove_non_admin_user(self):
+        self.authenticate(self.admin)
+
+        response = self.client.delete(
+            f"{reverse('provider-admins', args=[self.provider.id])}"
+            f"?user_id={self.other.id}"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_non_admin_cannot_remove_admin(self):
+        outsider = self.create_user(email="outsider@example.com", username="outsider")
+        self.authenticate(outsider)
+
+        response = self.client.delete(
+            f"{reverse('provider-admins', args=[self.provider.id])}"
+            f"?user_id={self.admin.id}"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)

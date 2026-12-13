@@ -14,12 +14,12 @@ urlpatterns = [
     path('categories', views.categories, name='categories'),
     path('services', views.services, name='services'),
     path('services/<int:id>', views.service_detail, name='service-detail'),
-    path('providers', views.providers, name='providers'),
-    path('providers/<int:id>', views.provider_detail, name='provider-detail'),
+    path('providers', views.ProviderListCreateView.as_view(), name='providers'),
+    path('providers/<int:id>', views.ProviderDetailView.as_view(), name='provider-detail'),
     path('providers/<int:id>/reviews', views.provider_reviews, name='provider-reviews'),
 
     # --- Provider setup and alerts ---
-    path('providers/<int:id>/admins', views.provider_admins, name='provider-admins'),
+    path('providers/<int:id>/admins', views.ProviderAdminsView.as_view(), name='provider-admins'),
     path('providers/<int:id>/specialties', views.provider_specialties, name='provider-specialties'),
     path('providers/<int:id>/service-areas', views.provider_service_areas, name='provider-service-areas'),
     path(
