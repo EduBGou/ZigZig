@@ -11,6 +11,8 @@ from django.db.models.deletion import ProtectedError
 from django.http import HttpRequest, JsonResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import serializers as drf_serializers
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
@@ -48,6 +50,17 @@ def _tokens_for(user):
 
 
 # --- Auth and users ---
+@extend_schema(
+    tags=["Authentication"],
+    summary="Register a new user",
+    auth=[],
+    request=serializers.RegisterSerializer,
+    responses={
+        201: serializers.RegisterResponseSerializer,
+        400: serializers.DetailSerializer,
+        409: serializers.DetailSerializer,
+    },
+)
 @api_view(["POST"])
 @permission_classes([AllowAny])
 def register(request: HttpRequest):
@@ -87,6 +100,16 @@ def register(request: HttpRequest):
     )
 
 
+@extend_schema(
+    tags=["Authentication"],
+    summary="Log in and obtain a JWT token pair",
+    auth=[],
+    request=serializers.LoginSerializer,
+    responses={
+        200: serializers.TokenPairSerializer,
+        401: serializers.DetailSerializer,
+    },
+)
 @api_view(["POST"])
 @permission_classes([AllowAny])
 def login(request: HttpRequest):
@@ -100,6 +123,16 @@ def login(request: HttpRequest):
     return Response(_tokens_for(user))
 
 
+@extend_schema(
+    tags=["Authentication"],
+    summary="Refresh an access token",
+    auth=[],
+    request=serializers.RefreshRequestSerializer,
+    responses={
+        200: serializers.TokenPairSerializer,
+        401: serializers.DetailSerializer,
+    },
+)
 @api_view(["POST"])
 @permission_classes([AllowAny])
 def refresh(request: HttpRequest):
@@ -111,6 +144,16 @@ def refresh(request: HttpRequest):
     return Response(serializer.validated_data)
 
 
+@extend_schema(
+    tags=["Authentication"],
+    summary="Blacklist a refresh token",
+    auth=[],
+    request=serializers.LogoutRequestSerializer,
+    responses={
+        200: serializers.DetailSerializer,
+        400: serializers.DetailSerializer,
+    },
+)
 @api_view(["POST"])
 @permission_classes([AllowAny])
 def logout(request):
@@ -126,6 +169,20 @@ def logout(request):
     return Response({"detail": "logged out."})
 
 
+@extend_schema(
+    methods=["GET"],
+    tags=["Users"],
+    summary="Retrieve the authenticated user",
+    responses={200: serializers.CurrentUserSerializer},
+)
+@extend_schema(
+    methods=["PATCH"],
+    tags=["Users"],
+    summary="Update the authenticated user",
+    description="Not implemented yet; returns HTTP 501.",
+    request=None,
+    responses={501: serializers.DetailSerializer},
+)
 @api_view(["GET", "PATCH"])
 @permission_classes([IsAuthenticated])
 def me(request):
@@ -175,10 +232,29 @@ class ProviderListCreateView(APIView):
             return [IsAuthenticated()]
         return [AllowAny()]
 
+    @extend_schema(
+        tags=["Providers"],
+        summary="List provider profiles",
+        auth=[],
+        responses=serializers.ProviderSerializer(many=True),
+    )
     def get(self, request):
         providers = _provider_queryset().all()
         return Response(serializers.ProviderSerializer(providers, many=True).data)
 
+    @extend_schema(
+        tags=["Providers"],
+        summary="Register a provider profile",
+        description=(
+            "Creates a provider profile. The authenticated user becomes its first "
+            "Provider Admin."
+        ),
+        request=serializers.ProviderSerializer,
+        responses={
+            201: serializers.ProviderSerializer,
+            400: serializers.DetailSerializer,
+        },
+    )
     def post(self, request):
         serializer = serializers.ProviderSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -209,10 +285,27 @@ class ProviderDetailView(APIView):
     def get_object(self, id):
         return get_object_or_404(_provider_queryset(), pk=id)
 
+    @extend_schema(
+        tags=["Providers"],
+        summary="Retrieve a provider profile",
+        auth=[],
+        responses={200: serializers.ProviderSerializer, 404: serializers.DetailSerializer},
+    )
     def get(self, request, id):
         provider = self.get_object(id)
         return Response(serializers.ProviderSerializer(provider).data)
 
+    @extend_schema(
+        tags=["Providers"],
+        summary="Update a provider profile",
+        description="Provider Admins only.",
+        request=serializers.ProviderSerializer,
+        responses={
+            200: serializers.ProviderSerializer,
+            403: serializers.DetailSerializer,
+            404: serializers.DetailSerializer,
+        },
+    )
     def patch(self, request, id):
         provider = self.get_object(id)
         self.check_object_permissions(request, provider)
@@ -224,6 +317,17 @@ class ProviderDetailView(APIView):
         serializer.save()
         return Response(serializers.ProviderSerializer(provider).data)
 
+    @extend_schema(
+        tags=["Providers"],
+        summary="Delete a provider profile",
+        description="Provider Admins only. Fails with HTTP 409 if related records exist.",
+        responses={
+            204: None,
+            403: serializers.DetailSerializer,
+            404: serializers.DetailSerializer,
+            409: serializers.DetailSerializer,
+        },
+    )
     def delete(self, request, id):
         provider = self.get_object(id)
         self.check_object_permissions(request, provider)
@@ -254,11 +358,32 @@ class ProviderAdminsView(APIView):
     def get_provider(self, id):
         return get_object_or_404(Provider, pk=id)
 
+    @extend_schema(
+        tags=["Providers"],
+        summary="List a provider's administrators",
+        auth=[],
+        responses=serializers.ProviderAdminSerializer(many=True),
+    )
     def get(self, request, id):
         provider = self.get_provider(id)
         admins = provider.admins.select_related("user").all()
         return Response(serializers.ProviderAdminSerializer(admins, many=True).data)
 
+    @extend_schema(
+        tags=["Providers"],
+        summary="Add a provider administrator",
+        description=(
+            "Identify the user by `user_id`, `email` or `username`. "
+            "Provider Admins only."
+        ),
+        request=serializers.ProviderAdminCreateSerializer,
+        responses={
+            201: serializers.ProviderAdminSerializer,
+            400: serializers.DetailSerializer,
+            403: serializers.DetailSerializer,
+            409: serializers.DetailSerializer,
+        },
+    )
     def post(self, request, id):
         provider = self.get_provider(id)
         _ensure_provider_admin(request.user, provider)
@@ -279,6 +404,41 @@ class ProviderAdminsView(APIView):
             status=status.HTTP_201_CREATED,
         )
 
+    @extend_schema(
+        tags=["Providers"],
+        summary="Remove a provider administrator",
+        description=(
+            "Identify the user by `user_id`, `email` or `username` in the query "
+            "string or JSON body. A provider must keep at least one admin."
+        ),
+        parameters=[
+            OpenApiParameter(
+                "user_id",
+                OpenApiTypes.INT,
+                OpenApiParameter.QUERY,
+                description="User id of the administrator to remove.",
+            ),
+            OpenApiParameter(
+                "email",
+                OpenApiTypes.EMAIL,
+                OpenApiParameter.QUERY,
+                description="Email of the administrator to remove.",
+            ),
+            OpenApiParameter(
+                "username",
+                OpenApiTypes.STR,
+                OpenApiParameter.QUERY,
+                description="Username of the administrator to remove.",
+            ),
+        ],
+        responses={
+            204: None,
+            400: serializers.DetailSerializer,
+            403: serializers.DetailSerializer,
+            404: serializers.DetailSerializer,
+            409: serializers.DetailSerializer,
+        },
+    )
     def delete(self, request, id):
         provider = self.get_provider(id)
         _ensure_provider_admin(request.user, provider)
@@ -705,6 +865,49 @@ def _create_bid_for_request(request, service_request_id):
     return _bid_response(bid, status_code=status.HTTP_201_CREATED)
 
 
+MARKETPLACE_PARAMETERS = [
+    OpenApiParameter(
+        "service",
+        OpenApiTypes.STR,
+        OpenApiParameter.QUERY,
+        description="Service id or exact service name.",
+    ),
+    OpenApiParameter(
+        "category",
+        OpenApiTypes.STR,
+        OpenApiParameter.QUERY,
+        description="Service category slug.",
+    ),
+    OpenApiParameter("city", OpenApiTypes.STR, OpenApiParameter.QUERY),
+    OpenApiParameter("state", OpenApiTypes.STR, OpenApiParameter.QUERY),
+    OpenApiParameter(
+        "neighborhood",
+        OpenApiTypes.STR,
+        OpenApiParameter.QUERY,
+        description="Case-insensitive partial match.",
+    ),
+    OpenApiParameter("min_budget", OpenApiTypes.DECIMAL, OpenApiParameter.QUERY),
+    OpenApiParameter("max_budget", OpenApiTypes.DECIMAL, OpenApiParameter.QUERY),
+    OpenApiParameter(
+        "q",
+        OpenApiTypes.STR,
+        OpenApiParameter.QUERY,
+        description="Search in the request title and description.",
+    ),
+]
+
+
+@extend_schema(
+    tags=["Marketplace"],
+    summary="Discover open service requests",
+    description=(
+        "Lists open requests that have not expired. Only the approximate location "
+        "(city, state and neighborhood) is exposed; the exact address is never "
+        "returned by this endpoint."
+    ),
+    parameters=MARKETPLACE_PARAMETERS,
+    responses=serializers.ServiceRequestSerializer(many=True),
+)
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
 def marketplace_requests(request):
@@ -766,6 +969,22 @@ def marketplace_requests(request):
     return Response(serializer.data)
 
 
+@extend_schema(
+    tags=["Marketplace"],
+    summary="Retrieve a service request from the marketplace",
+    description=(
+        "Exact address fields (`address_line`, `postal_code`, `latitude`, "
+        "`longitude`) are only included for the request owner or the provider "
+        "whose bid was accepted."
+    ),
+    parameters=[
+        OpenApiParameter("id", OpenApiTypes.INT, OpenApiParameter.PATH),
+    ],
+    responses={
+        200: serializers.ServiceRequestSerializer,
+        404: serializers.DetailSerializer,
+    },
+)
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
 def marketplace_request_detail(request, id):
@@ -783,6 +1002,36 @@ def marketplace_request_detail(request, id):
     )
 
 
+@extend_schema(
+    methods=["GET"],
+    tags=["Service requests"],
+    summary="List the authenticated client's service requests",
+    parameters=[
+        OpenApiParameter("status", OpenApiTypes.STR, OpenApiParameter.QUERY),
+        OpenApiParameter(
+            "service",
+            OpenApiTypes.STR,
+            OpenApiParameter.QUERY,
+            description="Service id or exact service name.",
+        ),
+    ],
+    responses=serializers.ServiceRequestSerializer(many=True),
+)
+@extend_schema(
+    methods=["POST"],
+    tags=["Service requests"],
+    summary="Create a service request",
+    description=(
+        "Accepts JSON or multipart/form-data. Time windows and attachments may be "
+        "sent as nested fields or as a JSON-encoded string in multipart requests. "
+        "Defaults to an expiry 30 days from now when `expires_at` is omitted."
+    ),
+    request=serializers.ServiceRequestWriteSerializer,
+    responses={
+        201: serializers.ServiceRequestSerializer,
+        400: serializers.DetailSerializer,
+    },
+)
 @api_view(["GET", "POST"])
 @permission_classes([IsAuthenticated])
 def service_requests(request):
@@ -836,6 +1085,48 @@ def service_requests(request):
     return Response(serializer.data)
 
 
+@extend_schema(
+    methods=["GET"],
+    tags=["Service requests"],
+    summary="Retrieve one of the authenticated client's requests",
+    description=(
+        "Accessible to the request owner and to the awarded provider. Only the "
+        "owner receives the received bids."
+    ),
+    responses={
+        200: serializers.ServiceRequestSerializer,
+        403: serializers.DetailSerializer,
+        404: serializers.DetailSerializer,
+    },
+)
+@extend_schema(
+    methods=["PATCH", "PUT"],
+    tags=["Service requests"],
+    summary="Edit an open service request",
+    description=(
+        "Only the owner can edit an open, unexpired request. Editing increments "
+        "`version` and marks active bids as requiring provider review; bid "
+        "contents are never rewritten."
+    ),
+    request=serializers.ServiceRequestWriteSerializer,
+    responses={
+        200: serializers.ServiceRequestSerializer,
+        400: serializers.DetailSerializer,
+        403: serializers.DetailSerializer,
+        409: serializers.DetailSerializer,
+    },
+)
+@extend_schema(
+    methods=["DELETE"],
+    tags=["Service requests"],
+    summary="Cancel a service request",
+    description="Alias for `POST /service-requests/{id}/cancel`.",
+    responses={
+        200: serializers.ServiceRequestSerializer,
+        403: serializers.DetailSerializer,
+        409: serializers.DetailSerializer,
+    },
+)
 @api_view(["GET", "PATCH", "PUT", "DELETE"])
 @permission_classes([IsAuthenticated])
 def service_request_detail(request, id):
@@ -959,12 +1250,36 @@ def _cancel_request(request, id):
     return _request_response(service_request, include_private=True, include_bids=True)
 
 
+@extend_schema(
+    tags=["Service requests"],
+    summary="Cancel an open service request",
+    description=(
+        "Only the owner can cancel. Requests that are expired or already awarded "
+        "cannot be cancelled."
+    ),
+    request=None,
+    responses={
+        200: serializers.ServiceRequestSerializer,
+        403: serializers.DetailSerializer,
+        409: serializers.DetailSerializer,
+    },
+)
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
 def service_request_cancel(request, id):
     return _cancel_request(request, id)
 
 
+@extend_schema(
+    tags=["Service requests"],
+    summary="List a request's status history",
+    description="Owner only.",
+    responses={
+        200: serializers.RequestStatusHistorySerializer(many=True),
+        403: serializers.DetailSerializer,
+        404: serializers.DetailSerializer,
+    },
+)
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
 def service_request_history(request, id):
@@ -988,6 +1303,33 @@ def service_request_history(request, id):
     )
 
 
+@extend_schema(
+    methods=["GET"],
+    tags=["Bids"],
+    summary="List the bids received for a service request",
+    description="Owner only. The exact address is never included here.",
+    responses={
+        200: serializers.BidSerializer(many=True),
+        403: serializers.DetailSerializer,
+        404: serializers.DetailSerializer,
+    },
+)
+@extend_schema(
+    methods=["POST"],
+    tags=["Bids"],
+    summary="Submit a bid for a service request",
+    description=(
+        "Provider Admins only. A provider may hold a single active bid per "
+        "request. The bid records the request version it was written against."
+    ),
+    request=serializers.BidCreateSerializer,
+    responses={
+        201: serializers.BidSerializer,
+        400: serializers.DetailSerializer,
+        403: serializers.DetailSerializer,
+        409: serializers.DetailSerializer,
+    },
+)
 @api_view(["GET", "POST"])
 @permission_classes([IsAuthenticated])
 def service_request_bids(request, id):
@@ -1005,6 +1347,21 @@ def service_request_bids(request, id):
     return Response(serializers.BidSerializer(bids, many=True).data)
 
 
+@extend_schema(
+    tags=["Bids"],
+    summary="Submit a bid",
+    description=(
+        "Provider Admins only. Equivalent to `POST /service-requests/{id}/bids` "
+        "with the request id in the body."
+    ),
+    request=serializers.BidCreateSerializer,
+    responses={
+        201: serializers.BidSerializer,
+        400: serializers.DetailSerializer,
+        403: serializers.DetailSerializer,
+        409: serializers.DetailSerializer,
+    },
+)
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
 def bids(request):
@@ -1021,6 +1378,49 @@ def bids(request):
     return _create_bid_for_request(request, service_request_id)
 
 
+@extend_schema(
+    methods=["GET"],
+    tags=["Bids"],
+    summary="Retrieve a bid",
+    description=(
+        "Visible to the bidding provider and to the client who owns the request. "
+        "The exact address is only included once the bid has been accepted."
+    ),
+    responses={
+        200: serializers.BidSerializer,
+        403: serializers.DetailSerializer,
+        404: serializers.DetailSerializer,
+    },
+)
+@extend_schema(
+    methods=["PATCH"],
+    tags=["Bids"],
+    summary="Revise or review a bid",
+    description=(
+        "Send revision fields to create a new bid version (superseding the old "
+        "one). Send no revision fields to confirm the bid still applies to the "
+        "current request version."
+    ),
+    request=serializers.BidRevisionSerializer,
+    responses={
+        200: serializers.BidSerializer,
+        201: serializers.BidSerializer,
+        400: serializers.DetailSerializer,
+        403: serializers.DetailSerializer,
+        409: serializers.DetailSerializer,
+    },
+)
+@extend_schema(
+    methods=["DELETE"],
+    tags=["Bids"],
+    summary="Withdraw a bid",
+    description="Alias for `POST /bids/{id}/withdraw`.",
+    responses={
+        200: serializers.BidSerializer,
+        403: serializers.DetailSerializer,
+        409: serializers.DetailSerializer,
+    },
+)
 @api_view(["GET", "PATCH", "DELETE"])
 @permission_classes([IsAuthenticated])
 def bid_detail(request, id):
@@ -1057,6 +1457,21 @@ def bid_detail(request, id):
     return _review_bid(request, bid)
 
 
+@extend_schema(
+    tags=["Bids"],
+    summary="Revise a bid",
+    description=(
+        "Creates a new bid version for the updated requirements and marks the "
+        "previous version as superseded. The bidding provider only."
+    ),
+    request=serializers.BidRevisionSerializer,
+    responses={
+        201: serializers.BidSerializer,
+        400: serializers.DetailSerializer,
+        403: serializers.DetailSerializer,
+        409: serializers.DetailSerializer,
+    },
+)
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
 def bid_revise(request, id):
@@ -1149,6 +1564,20 @@ def _revise_bid(request, bid):
     return _bid_response(new_bid, status_code=status.HTTP_201_CREATED)
 
 
+@extend_schema(
+    tags=["Bids"],
+    summary="Review a bid against the current request version",
+    description=(
+        "Confirms the bid still applies after the request was edited, clearing "
+        "the review flag and updating `request_version`. The bidding provider only."
+    ),
+    request=serializers.BidReviewSerializer,
+    responses={
+        200: serializers.BidSerializer,
+        403: serializers.DetailSerializer,
+        409: serializers.DetailSerializer,
+    },
+)
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
 def bid_review(request, id):
@@ -1203,6 +1632,17 @@ def _review_bid(request, bid):
     return _bid_response(locked_bid)
 
 
+@extend_schema(
+    tags=["Bids"],
+    summary="Withdraw a bid",
+    description="The bidding provider only. Withdrawn bids cannot be accepted.",
+    request=None,
+    responses={
+        200: serializers.BidSerializer,
+        403: serializers.DetailSerializer,
+        409: serializers.DetailSerializer,
+    },
+)
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
 def bid_withdraw(request, id):
@@ -1232,6 +1672,22 @@ def _withdraw_bid(request, bid):
     return _bid_response(locked_bid)
 
 
+@extend_schema(
+    tags=["Bids"],
+    summary="Accept a bid and award the request",
+    description=(
+        "Owner only. Accepting is atomic: the bid is accepted, all other active "
+        "bids are rejected, the request is awarded, a booking is created, and the "
+        "exact address is unlocked for the awarded provider. Bids written against "
+        "an older request version must be reviewed first."
+    ),
+    request=None,
+    responses={
+        200: serializers.BidSerializer,
+        403: serializers.DetailSerializer,
+        409: serializers.DetailSerializer,
+    },
+)
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
 def bid_accept(request, id):
@@ -1316,6 +1772,17 @@ def bid_accept(request, id):
     return _bid_response(bid)
 
 
+@extend_schema(
+    tags=["Bids"],
+    summary="Reject a bid",
+    description="Owner only. The request stays open for other bids.",
+    request=None,
+    responses={
+        200: serializers.BidSerializer,
+        403: serializers.DetailSerializer,
+        409: serializers.DetailSerializer,
+    },
+)
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
 def bid_reject(request, id):

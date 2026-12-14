@@ -1,4 +1,5 @@
 from django.contrib.auth import get_user_model
+from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
 from .models import (
@@ -6,6 +7,7 @@ from .models import (
     Provider,
     ProviderAdmin,
     RequestAttachment,
+    RequestStatusHistory,
     RequestTimeWindow,
     Service,
     ServiceRequest,
@@ -146,24 +148,34 @@ class BidSerializer(serializers.ModelSerializer):
     def _private_address(self, obj):
         return obj.service_request if obj.status == Bid.Status.ACCEPTED else None
 
+    @extend_schema_field(serializers.CharField(allow_null=True))
     def get_service_address(self, obj):
         service_request = self._private_address(obj)
         return service_request.address_line if service_request else None
 
+    @extend_schema_field(serializers.CharField(allow_null=True))
     def get_address_line(self, obj):
         return self.get_service_address(obj)
 
+    @extend_schema_field(serializers.CharField(allow_null=True))
     def get_exact_address(self, obj):
         return self.get_service_address(obj)
 
+    @extend_schema_field(serializers.CharField(allow_null=True))
     def get_postal_code(self, obj):
         service_request = self._private_address(obj)
         return service_request.postal_code if service_request else None
 
+    @extend_schema_field(
+        serializers.DecimalField(max_digits=9, decimal_places=6, allow_null=True)
+    )
     def get_latitude(self, obj):
         service_request = self._private_address(obj)
         return service_request.latitude if service_request else None
 
+    @extend_schema_field(
+        serializers.DecimalField(max_digits=9, decimal_places=6, allow_null=True)
+    )
     def get_longitude(self, obj):
         service_request = self._private_address(obj)
         return service_request.longitude if service_request else None
@@ -274,15 +286,18 @@ class ServiceRequestSerializer(serializers.ModelSerializer):
             "state": {"required": True, "allow_blank": False},
         }
 
+    @extend_schema_field(serializers.IntegerField())
     def get_bid_count(self, obj):
         return obj.bids.exclude(
             status__in=[Bid.Status.WITHDRAWN, Bid.Status.SUPERSEDED]
         ).count()
 
+    @extend_schema_field(serializers.CharField())
     def get_location(self, obj):
         parts = [obj.neighborhood, obj.city, obj.state]
         return ", ".join(part for part in parts if part)
 
+    @extend_schema_field(serializers.CharField())
     def get_approximate_location(self, obj):
         return self.get_location(obj)
 
@@ -382,3 +397,128 @@ class BidReviewSerializer(serializers.Serializer):
     warranty_terms = serializers.CharField(required=False, allow_blank=True)
 
 
+# --------------------------------------------------------------------------- #
+# OpenAPI documentation helpers
+# --------------------------------------------------------------------------- #
+
+class RegisterSerializer(serializers.Serializer):
+    email = serializers.EmailField()
+    username = serializers.CharField(max_length=150)
+    password = serializers.CharField(write_only=True)
+    name = serializers.CharField(required=False, allow_blank=True)
+
+
+class LoginSerializer(serializers.Serializer):
+    email = serializers.EmailField()
+    password = serializers.CharField(write_only=True)
+
+
+class RefreshRequestSerializer(serializers.Serializer):
+    refresh = serializers.CharField()
+
+
+class LogoutRequestSerializer(serializers.Serializer):
+    refresh = serializers.CharField()
+
+
+class TokenPairSerializer(serializers.Serializer):
+    access = serializers.CharField(read_only=True)
+    refresh = serializers.CharField(read_only=True)
+
+
+class CurrentUserSerializer(serializers.Serializer):
+    id = serializers.IntegerField(read_only=True)
+    email = serializers.EmailField(read_only=True)
+    username = serializers.CharField(read_only=True)
+
+
+class RegisterResponseSerializer(TokenPairSerializer):
+    user = CurrentUserSerializer(read_only=True)
+
+
+class DetailSerializer(serializers.Serializer):
+    detail = serializers.CharField()
+
+
+class RequestTimeWindowInputSerializer(serializers.Serializer):
+    window_start = serializers.DateTimeField()
+    window_end = serializers.DateTimeField()
+
+
+class RequestAttachmentInputSerializer(serializers.Serializer):
+    file = serializers.FileField()
+    caption = serializers.CharField(required=False, allow_blank=True)
+
+
+class ServiceRequestWriteSerializer(serializers.Serializer):
+    """Documentation-only request shape accepted by the service request endpoints."""
+
+    service = serializers.PrimaryKeyRelatedField(
+        queryset=Service.objects.all(), required=False
+    )
+    service_id = serializers.IntegerField(required=False)
+    title = serializers.CharField(max_length=200, required=False)
+    description = serializers.CharField(required=False)
+    city = serializers.CharField(max_length=100, required=False)
+    state = serializers.CharField(max_length=2, required=False)
+    neighborhood = serializers.CharField(
+        max_length=100, required=False, allow_blank=True
+    )
+    postal_code = serializers.CharField(
+        max_length=10, required=False, allow_blank=True
+    )
+    address_line = serializers.CharField(
+        max_length=255, required=False, allow_blank=True
+    )
+    latitude = serializers.DecimalField(
+        max_digits=9, decimal_places=6, required=False, allow_null=True
+    )
+    longitude = serializers.DecimalField(
+        max_digits=9, decimal_places=6, required=False, allow_null=True
+    )
+    budget_min = serializers.DecimalField(
+        max_digits=10, decimal_places=2, required=False, allow_null=True
+    )
+    budget_max = serializers.DecimalField(
+        max_digits=10, decimal_places=2, required=False, allow_null=True
+    )
+    flexible_schedule = serializers.BooleanField(required=False)
+    expires_at = serializers.DateTimeField(required=False)
+    time_windows = RequestTimeWindowInputSerializer(many=True, required=False)
+    attachments = RequestAttachmentInputSerializer(many=True, required=False)
+
+
+class BidRevisionSerializer(serializers.Serializer):
+    """Documentation-only request shape accepted when revising or reviewing a bid."""
+
+    pricing_model = serializers.ChoiceField(
+        choices=Bid.PricingModel.choices, required=False
+    )
+    price = serializers.DecimalField(
+        max_digits=10, decimal_places=2, required=False, allow_null=True
+    )
+    visit_fee = serializers.DecimalField(
+        max_digits=10, decimal_places=2, required=False, allow_null=True
+    )
+    deductible_visit_fee = serializers.BooleanField(required=False)
+    proposed_start = serializers.DateTimeField(required=False)
+    proposed_end = serializers.DateTimeField(required=False)
+    conditions = serializers.CharField(required=False, allow_blank=True)
+    warranty_terms = serializers.CharField(required=False, allow_blank=True)
+    message = serializers.CharField(required=False, allow_blank=True)
+    expires_at = serializers.DateTimeField(required=False, allow_null=True)
+    reviewed = serializers.BooleanField(required=False)
+
+
+class RequestStatusHistorySerializer(serializers.ModelSerializer):
+    changed_by = ProviderAdminUserSerializer(read_only=True)
+
+    class Meta:
+        model = RequestStatusHistory
+        fields = [
+            "id",
+            "previous_status",
+            "new_status",
+            "changed_by",
+            "changed_at",
+        ]
