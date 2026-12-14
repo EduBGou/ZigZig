@@ -7,12 +7,21 @@ Business rules are referenced as BR## in comments. Rules that span several rows
 service/view layer; the model layer only enforces what the database can enforce.
 """
 
+from datetime import timedelta
+
 from django.conf import settings
 from django.contrib.auth.models import AbstractBaseUser, BaseUserManager, PermissionsMixin
 from django.contrib.auth.validators import UnicodeUsernameValidator
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.db.models import F, Q
+from django.utils import timezone
+
+
+def default_request_expiry():
+    """Requests are open for 30 days unless the Client chooses another date."""
+
+    return timezone.now() + timedelta(days=30)
 
 
 # --------------------------------------------------------------------------- #
@@ -225,7 +234,12 @@ class ServiceRequest(models.Model):
     budget_max = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
     flexible_schedule = models.BooleanField(default=False)
 
-    expires_at = models.DateTimeField()
+    # Incremented whenever requirements change after publication. Bids record the
+    # version they were submitted against so an outdated bid cannot be accepted
+    # without the Provider explicitly reviewing the new requirements (BR9/BR15).
+    version = models.PositiveIntegerField(default=1)
+
+    expires_at = models.DateTimeField(default=default_request_expiry)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -244,6 +258,18 @@ class ServiceRequest(models.Model):
 
     def __str__(self):
         return self.title
+
+    @property
+    def can_receive_bids(self):
+        return self.status == self.Status.OPEN and self.expires_at > timezone.now()
+
+    @property
+    def is_expired(self):
+        return self.expires_at <= timezone.now()
+
+    @property
+    def requirements_version(self):
+        return self.version
 
 
 class RequestTimeWindow(models.Model):
@@ -300,6 +326,7 @@ class Bid(models.Model):
 
     class Status(models.TextChoices):
         SUBMITTED = "submitted", "Submitted"
+        REQUIRES_REVIEW = "requires_review", "Requires provider review"
         ACCEPTED = "accepted", "Accepted"
         REJECTED = "rejected", "Rejected"
         WITHDRAWN = "withdrawn", "Withdrawn"
@@ -309,6 +336,11 @@ class Bid(models.Model):
     service_request = models.ForeignKey(ServiceRequest, on_delete=models.CASCADE, related_name="bids")
     provider = models.ForeignKey(Provider, on_delete=models.PROTECT, related_name="bids")
     version = models.PositiveIntegerField(default=1)
+    # Request version this bid was submitted against. When the Client edits the
+    # request, older bids must be reviewed/revalidated before acceptance.
+    request_version = models.PositiveIntegerField(default=1)
+    requires_review = models.BooleanField(default=False)
+    reviewed_at = models.DateTimeField(null=True, blank=True)
     pricing_model = models.CharField(max_length=10, choices=PricingModel.choices)
 
     price = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
@@ -331,10 +363,11 @@ class Bid(models.Model):
             models.UniqueConstraint(
                 fields=["service_request", "provider", "version"], name="uniq_bid_request_provider_version"
             ),
-            # BR9: at most one active bid per (request, provider)
+            # BR9: at most one active bid per (request, provider). A bid awaiting
+            # Provider review is still active and cannot be duplicated.
             models.UniqueConstraint(
                 fields=["service_request", "provider"],
-                condition=Q(status="submitted"),
+                condition=Q(status__in=["submitted", "requires_review"]),
                 name="uniq_active_bid_per_request_provider",
             ),
             models.CheckConstraint(condition=Q(proposed_end__gt=F("proposed_start")), name="bid_end_after_start"),
@@ -349,6 +382,22 @@ class Bid(models.Model):
 
     def __str__(self):
         return f"Bid {self.pk} by {self.provider} (v{self.version})"
+
+    @property
+    def needs_review(self):
+        return self.requires_review
+
+    @property
+    def review_required(self):
+        return self.requires_review
+
+    @property
+    def requires_provider_review(self):
+        return self.requires_review
+
+    @property
+    def request_revision(self):
+        return self.request_version
 
 
 class Quote(models.Model):

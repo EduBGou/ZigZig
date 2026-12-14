@@ -4,7 +4,19 @@ from rest_framework import status
 from rest_framework.test import APITestCase
 from rest_framework_simplejwt.tokens import RefreshToken
 
-from .models import Provider, ProviderAdmin
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.utils import timezone
+from datetime import timedelta
+import json
+
+from .models import (
+    Bid,
+    Booking,
+    Provider,
+    ProviderAdmin,
+    Service,
+    ServiceRequest,
+)
 
 User = get_user_model()
 
@@ -157,7 +169,9 @@ class LoginTests(AuthTestBase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertIn("access", response.data)
         self.assertIn("refresh", response.data)
-        self.assertEqual(RefreshToken(response.data["refresh"])["user_id"], str(user.id))
+        self.assertEqual(
+            RefreshToken(response.data["refresh"])["user_id"], str(user.id)
+        )
 
     def test_login_rejects_wrong_password(self):
         self.create_user()
@@ -182,7 +196,9 @@ class LoginTests(AuthTestBase):
         self.assertEqual(response.data["detail"], "invalid credentials.")
 
     def test_login_rejects_inactive_user(self):
-        self.create_user(email="inactive@example.com", username="inactive", is_active=False)
+        self.create_user(
+            email="inactive@example.com", username="inactive", is_active=False
+        )
 
         response = self.client.post(
             reverse("login"),
@@ -502,9 +518,7 @@ class ProviderAdminManagementTests(ProviderTestBase):
     def test_admins_are_publicly_listed_by_username(self):
         self.client.force_authenticate(user=None)
 
-        response = self.client.get(
-            reverse("provider-admins", args=[self.provider.id])
-        )
+        response = self.client.get(reverse("provider-admins", args=[self.provider.id]))
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(len(response.data), 1)
@@ -627,3 +641,691 @@ class ProviderAdminManagementTests(ProviderTestBase):
         )
 
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+
+class ServiceRequestTestBase(ProviderTestBase):
+    def setUp(self):
+        self.client_user = self.create_user(
+            email="client@example.com", username="clientuser", name="Client User"
+        )
+        self.other_client = self.create_user(
+            email="otherclient@example.com", username="otherclient", name="Other"
+        )
+        self.provider_admin = self.create_user(
+            email="provider@example.com",
+            username="provideradmin",
+            name="Provider Admin",
+        )
+        self.provider = self.create_provider(self.provider_admin)
+        self.service = Service.objects.create(
+            name="House cleaning",
+            category=Service.Category.CLEANING_ORGANIZATION,
+            description="Cleaning services.",
+        )
+
+    def authenticate(self, user):
+        self.client.force_authenticate(user=user)
+
+    def request_payload(self, **overrides):
+        payload = {
+            "service": self.service.id,
+            "title": "Clean my apartment",
+            "description": "Two bedrooms and a living room.",
+            "city": "Sao Paulo",
+            "state": "SP",
+            "neighborhood": "Pinheiros",
+            "postal_code": "05422-000",
+            "address_line": "Rua dos Pinheiros, 123, apartment 45",
+            "latitude": "-23.561414",
+            "longitude": "-46.655881",
+            "budget_min": "150.00",
+            "budget_max": "300.00",
+            "flexible_schedule": False,
+            "expires_at": (timezone.now() + timedelta(days=7)).isoformat(),
+            "time_windows": [
+                {
+                    "window_start": (timezone.now() + timedelta(days=1)).isoformat(),
+                    "window_end": (
+                        timezone.now() + timedelta(days=1, hours=2)
+                    ).isoformat(),
+                }
+            ],
+        }
+        payload.update(overrides)
+        return payload
+
+    def create_request(self, user=None, **overrides):
+        self.authenticate(user or self.client_user)
+        response = self.client.post(
+            reverse("service-requests"),
+            self.request_payload(**overrides),
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        return ServiceRequest.objects.get(pk=response.data["id"])
+
+    def bid_payload(self, **overrides):
+        payload = {
+            "provider_id": self.provider.id,
+            "pricing_model": Bid.PricingModel.FIXED,
+            "price": "220.00",
+            "proposed_start": (timezone.now() + timedelta(days=2)).isoformat(),
+            "proposed_end": (timezone.now() + timedelta(days=2, hours=3)).isoformat(),
+            "conditions": "Materials included.",
+            "warranty_terms": "90 days.",
+            "message": "I can do this.",
+        }
+        payload.update(overrides)
+        return payload
+
+    def submit_bid(self, service_request, **overrides):
+        self.authenticate(self.provider_admin)
+        response = self.client.post(
+            reverse("service-request-bids", args=[service_request.id]),
+            self.bid_payload(**overrides),
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        return Bid.objects.get(pk=response.data["id"])
+
+
+class ServiceRequestCreationTests(ServiceRequestTestBase):
+    def test_client_creates_request_with_location_windows_budget_and_expiry(self):
+        self.authenticate(self.client_user)
+        response = self.client.post(
+            reverse("service-requests"),
+            self.request_payload(),
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        service_request = ServiceRequest.objects.get(pk=response.data["id"])
+        self.assertEqual(service_request.client, self.client_user)
+        self.assertEqual(service_request.service, self.service)
+        self.assertEqual(
+            service_request.address_line, "Rua dos Pinheiros, 123, apartment 45"
+        )
+        self.assertEqual(service_request.status, ServiceRequest.Status.OPEN)
+        self.assertEqual(service_request.time_windows.count(), 1)
+        self.assertEqual(response.data["address_line"], service_request.address_line)
+        self.assertEqual(response.data["service_name"], self.service.name)
+        self.assertEqual(len(response.data["time_windows"]), 1)
+
+    def test_create_request_with_attachment(self):
+        self.authenticate(self.client_user)
+        payload = self.request_payload()
+        payload["time_windows"] = json.dumps(payload["time_windows"])
+        payload["attachments"] = [
+            SimpleUploadedFile("photo.jpg", b"fake-image", content_type="image/jpeg")
+        ]
+
+        response = self.client.post(
+            reverse("service-requests"), payload, format="multipart"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        service_request = ServiceRequest.objects.get(pk=response.data["id"])
+        self.assertEqual(service_request.attachments.count(), 1)
+        self.assertEqual(response.data["attachments"][0]["caption"], "")
+
+    def test_create_request_defaults_to_open_with_expiry(self):
+        self.authenticate(self.client_user)
+        payload = self.request_payload()
+        payload.pop("expires_at")
+
+        response = self.client.post(reverse("service-requests"), payload, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        service_request = ServiceRequest.objects.get(pk=response.data["id"])
+        self.assertGreater(service_request.expires_at, timezone.now())
+
+    def test_create_requires_authentication(self):
+        self.authenticate(None)
+
+        response = self.client.post(
+            reverse("service-requests"), self.request_payload(), format="json"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_create_rejects_invalid_budget_range(self):
+        self.authenticate(self.client_user)
+
+        response = self.client.post(
+            reverse("service-requests"),
+            self.request_payload(budget_min="500.00", budget_max="100.00"),
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("budget_max", response.data)
+
+
+class ServiceRequestManagementTests(ServiceRequestTestBase):
+    def test_client_lists_only_own_requests(self):
+        own = self.create_request()
+        self.create_request(user=self.other_client, title="Someone else's request")
+
+        self.authenticate(self.client_user)
+        response = self.client.get(reverse("service-requests"))
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data), 1)
+        self.assertEqual(response.data[0]["id"], own.id)
+        self.assertEqual(response.data[0]["address_line"], own.address_line)
+
+    def test_client_inspects_own_request_and_received_bids(self):
+        service_request = self.create_request()
+        bid = self.submit_bid(service_request)
+
+        self.authenticate(self.client_user)
+        detail = self.client.get(
+            reverse("service-request-detail", args=[service_request.id])
+        )
+        bids = self.client.get(
+            reverse("service-request-bids", args=[service_request.id])
+        )
+
+        self.assertEqual(detail.status_code, status.HTTP_200_OK)
+        self.assertEqual(detail.data["id"], service_request.id)
+        self.assertEqual(len(detail.data["bids"]), 1)
+        self.assertEqual(bids.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(bids.data), 1)
+        self.assertEqual(bids.data[0]["id"], bid.id)
+
+    def test_client_edits_open_request(self):
+        service_request = self.create_request()
+        self.authenticate(self.client_user)
+
+        response = self.client.patch(
+            reverse("service-request-detail", args=[service_request.id]),
+            {"title": "Updated title", "budget_max": "400.00"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        service_request.refresh_from_db()
+        self.assertEqual(service_request.title, "Updated title")
+        self.assertEqual(str(service_request.budget_max), "400.00")
+
+    def test_non_owner_cannot_edit_or_cancel_request(self):
+        service_request = self.create_request()
+        self.authenticate(self.other_client)
+
+        edit = self.client.patch(
+            reverse("service-request-detail", args=[service_request.id]),
+            {"title": "Hijacked"},
+            format="json",
+        )
+        cancel = self.client.post(
+            reverse("service-request-cancel", args=[service_request.id])
+        )
+
+        self.assertEqual(edit.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(cancel.status_code, status.HTTP_403_FORBIDDEN)
+        service_request.refresh_from_db()
+        self.assertEqual(service_request.title, "Clean my apartment")
+        self.assertEqual(service_request.status, ServiceRequest.Status.OPEN)
+
+    def test_client_cancels_open_request_and_cannot_accept_existing_bid(self):
+        service_request = self.create_request()
+        bid = self.submit_bid(service_request)
+
+        self.authenticate(self.client_user)
+        cancel = self.client.post(
+            reverse("service-request-cancel", args=[service_request.id])
+        )
+        accept = self.client.post(reverse("bid-accept", args=[bid.id]))
+
+        self.assertEqual(cancel.status_code, status.HTTP_200_OK)
+        self.assertEqual(cancel.data["status"], ServiceRequest.Status.CANCELLED)
+        self.assertEqual(accept.status_code, status.HTTP_409_CONFLICT)
+        service_request.refresh_from_db()
+        self.assertEqual(service_request.status, ServiceRequest.Status.CANCELLED)
+
+    def test_cancelled_request_cannot_receive_new_bids(self):
+        service_request = self.create_request()
+        self.authenticate(self.client_user)
+        self.client.post(reverse("service-request-cancel", args=[service_request.id]))
+
+        self.authenticate(self.provider_admin)
+        response = self.client.post(
+            reverse("service-request-bids", args=[service_request.id]),
+            self.bid_payload(),
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(Bid.objects.count(), 0)
+
+    def test_cannot_edit_or_cancel_awarded_request(self):
+        service_request = self.create_request()
+        bid = self.submit_bid(service_request)
+        self.authenticate(self.client_user)
+        self.client.post(reverse("bid-accept", args=[bid.id]))
+
+        edit = self.client.patch(
+            reverse("service-request-detail", args=[service_request.id]),
+            {"title": "Too late"},
+            format="json",
+        )
+        cancel = self.client.post(
+            reverse("service-request-cancel", args=[service_request.id])
+        )
+
+        self.assertEqual(edit.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(cancel.status_code, status.HTTP_409_CONFLICT)
+
+    def test_status_history_is_recorded(self):
+        service_request = self.create_request()
+        self.authenticate(self.client_user)
+        self.client.post(reverse("service-request-cancel", args=[service_request.id]))
+
+        response = self.client.get(
+            reverse("service-request-history", args=[service_request.id])
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        statuses = [
+            (entry["previous_status"], entry["new_status"]) for entry in response.data
+        ]
+        self.assertIn(("", ServiceRequest.Status.OPEN), statuses)
+        self.assertIn(
+            (ServiceRequest.Status.OPEN, ServiceRequest.Status.CANCELLED), statuses
+        )
+
+
+class ServiceRequestMarketplaceTests(ServiceRequestTestBase):
+    def test_provider_sees_approximate_location_but_not_exact_address(self):
+        service_request = self.create_request()
+        self.authenticate(self.provider_admin)
+
+        listing = self.client.get(reverse("marketplace-requests"))
+        detail = self.client.get(
+            reverse("marketplace-request-detail", args=[service_request.id])
+        )
+
+        self.assertEqual(listing.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(listing.data), 1)
+        self.assertEqual(listing.data[0]["neighborhood"], "Pinheiros")
+        self.assertNotIn("address_line", listing.data[0])
+        self.assertNotIn("postal_code", listing.data[0])
+        self.assertNotIn("latitude", listing.data[0])
+
+        self.assertEqual(detail.status_code, status.HTTP_200_OK)
+        self.assertEqual(detail.data["city"], "Sao Paulo")
+        self.assertNotIn("address_line", detail.data)
+        self.assertNotIn("exact_address", detail.data)
+        self.assertNotIn("bids", detail.data)
+
+    def test_exact_address_is_revealed_only_after_bid_acceptance(self):
+        service_request = self.create_request()
+        bid = self.submit_bid(service_request)
+
+        self.authenticate(self.client_user)
+        accept = self.client.post(reverse("bid-accept", args=[bid.id]))
+        self.assertEqual(accept.status_code, status.HTTP_200_OK)
+
+        self.authenticate(self.provider_admin)
+        detail = self.client.get(
+            reverse("marketplace-request-detail", args=[service_request.id])
+        )
+        bid_detail = self.client.get(reverse("bid-detail", args=[bid.id]))
+
+        self.assertEqual(detail.status_code, status.HTTP_200_OK)
+        self.assertEqual(detail.data["address_line"], service_request.address_line)
+        self.assertEqual(detail.data["postal_code"], service_request.postal_code)
+        self.assertEqual(detail.data["latitude"], str(service_request.latitude))
+        self.assertEqual(bid_detail.status_code, status.HTTP_200_OK)
+        self.assertEqual(bid_detail.data["address_line"], service_request.address_line)
+        self.assertEqual(bid_detail.data["exact_address"], service_request.address_line)
+
+    def test_non_awarded_provider_never_sees_exact_address(self):
+        service_request = self.create_request()
+        bid = self.submit_bid(service_request)
+        self.authenticate(self.client_user)
+        self.client.post(reverse("bid-accept", args=[bid.id]))
+
+        other_admin = self.create_user(
+            email="otherprovider@example.com", username="otherprovider"
+        )
+        other_provider = self.create_provider(
+            other_admin, name="Other Provider", description="Other services."
+        )
+        self.assertNotEqual(other_provider, self.provider)
+        self.authenticate(other_admin)
+
+        detail = self.client.get(
+            reverse("marketplace-request-detail", args=[service_request.id])
+        )
+        self.assertEqual(detail.status_code, status.HTTP_200_OK)
+        self.assertNotIn("address_line", detail.data)
+        self.assertNotIn("exact_address", detail.data)
+
+    def test_marketplace_excludes_cancelled_and_expired_requests(self):
+        cancelled = self.create_request()
+        expired = self.create_request(title="Expired request")
+        ServiceRequest.objects.filter(pk=expired.id).update(
+            expires_at=timezone.now() - timedelta(hours=1)
+        )
+        self.authenticate(self.client_user)
+        self.client.post(reverse("service-request-cancel", args=[cancelled.id]))
+
+        self.authenticate(self.provider_admin)
+        response = self.client.get(reverse("marketplace-requests"))
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data, [])
+        expired.refresh_from_db()
+        self.assertEqual(expired.status, ServiceRequest.Status.EXPIRED)
+
+    def test_marketplace_filters_by_service_and_location(self):
+        matching = self.create_request()
+        other_service = Service.objects.create(
+            name="Gardening", category=Service.Category.BACKYARD_OUTDOOR
+        )
+        self.create_request(
+            service=other_service.id,
+            title="Garden work",
+            city="Rio de Janeiro",
+            state="RJ",
+        )
+        self.authenticate(self.provider_admin)
+
+        response = self.client.get(
+            reverse("marketplace-requests"),
+            {"service": self.service.id, "city": "Sao Paulo", "state": "SP"},
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data), 1)
+        self.assertEqual(response.data[0]["id"], matching.id)
+
+
+class ServiceRequestExpirationTests(ServiceRequestTestBase):
+    def test_expired_request_is_closed_and_cannot_receive_bids(self):
+        service_request = self.create_request()
+        ServiceRequest.objects.filter(pk=service_request.id).update(
+            expires_at=timezone.now() - timedelta(minutes=1)
+        )
+
+        self.authenticate(self.client_user)
+        detail = self.client.get(
+            reverse("service-request-detail", args=[service_request.id])
+        )
+        self.assertEqual(detail.status_code, status.HTTP_200_OK)
+        self.assertEqual(detail.data["status"], ServiceRequest.Status.EXPIRED)
+
+        self.authenticate(self.provider_admin)
+        bid_response = self.client.post(
+            reverse("service-request-bids", args=[service_request.id]),
+            self.bid_payload(),
+            format="json",
+        )
+
+        self.assertEqual(bid_response.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(Bid.objects.count(), 0)
+
+    def test_expired_request_cannot_be_cancelled_or_edited(self):
+        service_request = self.create_request()
+        ServiceRequest.objects.filter(pk=service_request.id).update(
+            expires_at=timezone.now() - timedelta(minutes=1)
+        )
+        self.authenticate(self.client_user)
+
+        edit = self.client.patch(
+            reverse("service-request-detail", args=[service_request.id]),
+            {"title": "Changed"},
+            format="json",
+        )
+        cancel = self.client.post(
+            reverse("service-request-cancel", args=[service_request.id])
+        )
+
+        self.assertEqual(edit.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(cancel.status_code, status.HTTP_409_CONFLICT)
+
+
+class BidReviewTests(ServiceRequestTestBase):
+    def test_edit_after_bid_marks_bid_as_requiring_provider_review(self):
+        service_request = self.create_request()
+        bid = self.submit_bid(service_request)
+
+        self.authenticate(self.client_user)
+        edit = self.client.patch(
+            reverse("service-request-detail", args=[service_request.id]),
+            {"description": "The scope grew: please also clean the kitchen."},
+            format="json",
+        )
+        accept = self.client.post(reverse("bid-accept", args=[bid.id]))
+
+        self.assertEqual(edit.status_code, status.HTTP_200_OK)
+        self.assertEqual(edit.data["version"], 2)
+        bid.refresh_from_db()
+        service_request.refresh_from_db()
+        self.assertTrue(bid.requires_review)
+        self.assertEqual(bid.status, Bid.Status.REQUIRES_REVIEW)
+        self.assertEqual(bid.request_version, 1)
+        self.assertEqual(service_request.version, 2)
+        self.assertEqual(accept.status_code, status.HTTP_409_CONFLICT)
+
+    def test_provider_reviews_updated_requirements_then_bid_can_be_accepted(self):
+        service_request = self.create_request()
+        bid = self.submit_bid(service_request)
+        self.authenticate(self.client_user)
+        self.client.patch(
+            reverse("service-request-detail", args=[service_request.id]),
+            {"title": "Updated requirements"},
+            format="json",
+        )
+
+        self.authenticate(self.provider_admin)
+        review = self.client.post(reverse("bid-review", args=[bid.id]))
+
+        self.assertEqual(review.status_code, status.HTTP_200_OK)
+        self.assertEqual(review.data["status"], Bid.Status.SUBMITTED)
+        self.assertFalse(review.data["requires_review"])
+        bid.refresh_from_db()
+        service_request.refresh_from_db()
+        self.assertEqual(bid.request_version, service_request.version)
+
+        self.authenticate(self.client_user)
+        accept = self.client.post(reverse("bid-accept", args=[bid.id]))
+        self.assertEqual(accept.status_code, status.HTTP_200_OK)
+        self.assertEqual(accept.data["status"], Bid.Status.ACCEPTED)
+
+    def test_provider_can_revise_bid_after_request_edit(self):
+        service_request = self.create_request()
+        original_bid = self.submit_bid(service_request)
+        self.authenticate(self.client_user)
+        self.client.patch(
+            reverse("service-request-detail", args=[service_request.id]),
+            {"title": "New requirements"},
+            format="json",
+        )
+
+        self.authenticate(self.provider_admin)
+        revise = self.client.post(
+            reverse("bid-revise", args=[original_bid.id]),
+            {"price": "275.00", "message": "Updated for the new scope."},
+            format="json",
+        )
+
+        self.assertEqual(revise.status_code, status.HTTP_201_CREATED)
+        original_bid.refresh_from_db()
+        service_request.refresh_from_db()
+        revised = Bid.objects.get(pk=revise.data["id"])
+        self.assertEqual(original_bid.status, Bid.Status.SUPERSEDED)
+        self.assertEqual(revised.version, 2)
+        self.assertEqual(revised.request_version, service_request.version)
+        self.assertFalse(revised.requires_review)
+
+        self.authenticate(self.client_user)
+        accept = self.client.post(reverse("bid-accept", args=[revised.id]))
+        self.assertEqual(accept.status_code, status.HTTP_200_OK)
+
+    def test_outdated_bid_cannot_be_accepted_even_if_review_flag_is_cleared(self):
+        service_request = self.create_request()
+        bid = self.submit_bid(service_request)
+        self.authenticate(self.client_user)
+        self.client.patch(
+            reverse("service-request-detail", args=[service_request.id]),
+            {"title": "New requirements"},
+            format="json",
+        )
+        Bid.objects.filter(pk=bid.id).update(
+            status=Bid.Status.SUBMITTED, requires_review=False
+        )
+
+        accept = self.client.post(reverse("bid-accept", args=[bid.id]))
+
+        self.assertEqual(accept.status_code, status.HTTP_409_CONFLICT)
+
+    def test_bid_snapshot_is_not_modified_by_request_edit(self):
+        service_request = self.create_request()
+        bid = self.submit_bid(service_request, price="220.00")
+        self.authenticate(self.client_user)
+        self.client.patch(
+            reverse("service-request-detail", args=[service_request.id]),
+            {"budget_max": "900.00", "description": "Much larger scope."},
+            format="json",
+        )
+
+        bid.refresh_from_db()
+        self.assertEqual(str(bid.price), "220.00")
+        self.assertEqual(bid.conditions, "Materials included.")
+        self.assertEqual(bid.warranty_terms, "90 days.")
+
+
+class BidSubmissionTests(ServiceRequestTestBase):
+    def test_provider_admin_submits_bid(self):
+        service_request = self.create_request()
+        bid = self.submit_bid(service_request)
+
+        self.assertEqual(bid.service_request, service_request)
+        self.assertEqual(bid.provider, self.provider)
+        self.assertEqual(bid.request_version, service_request.version)
+        self.assertEqual(bid.status, Bid.Status.SUBMITTED)
+
+    def test_non_admin_cannot_submit_bid(self):
+        service_request = self.create_request()
+        self.authenticate(self.other_client)
+
+        response = self.client.post(
+            reverse("service-request-bids", args=[service_request.id]),
+            self.bid_payload(),
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(Bid.objects.count(), 0)
+
+    def test_provider_cannot_have_two_active_bids_for_same_request(self):
+        service_request = self.create_request()
+        self.submit_bid(service_request)
+
+        self.authenticate(self.provider_admin)
+        response = self.client.post(
+            reverse("service-request-bids", args=[service_request.id]),
+            self.bid_payload(price="250.00"),
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(Bid.objects.count(), 1)
+
+    def test_bid_can_be_submitted_through_bids_endpoint(self):
+        service_request = self.create_request()
+        self.authenticate(self.provider_admin)
+
+        response = self.client.post(
+            reverse("bids"),
+            {**self.bid_payload(), "service_request": service_request.id},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response.data["service_request"], service_request.id)
+
+    def test_fixed_bid_requires_price(self):
+        service_request = self.create_request()
+        self.authenticate(self.provider_admin)
+
+        response = self.client.post(
+            reverse("service-request-bids", args=[service_request.id]),
+            self.bid_payload(price=None),
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("price", response.data)
+
+    def test_bid_withdrawal_prevents_acceptance(self):
+        service_request = self.create_request()
+        bid = self.submit_bid(service_request)
+        self.authenticate(self.provider_admin)
+        withdraw = self.client.post(reverse("bid-withdraw", args=[bid.id]))
+        self.assertEqual(withdraw.status_code, status.HTTP_200_OK)
+
+        self.authenticate(self.client_user)
+        accept = self.client.post(reverse("bid-accept", args=[bid.id]))
+        self.assertEqual(accept.status_code, status.HTTP_409_CONFLICT)
+        bid.refresh_from_db()
+        self.assertEqual(bid.status, Bid.Status.WITHDRAWN)
+
+    def test_acceptance_rejects_competing_bids_and_creates_booking(self):
+        service_request = self.create_request()
+        winning = self.submit_bid(service_request)
+
+        second_admin = self.create_user(
+            email="secondprovider@example.com", username="secondprovider"
+        )
+        second_provider = self.create_provider(
+            second_admin, name="Second Provider", description="Second services."
+        )
+        self.authenticate(second_admin)
+        second_response = self.client.post(
+            reverse("service-request-bids", args=[service_request.id]),
+            self.bid_payload(provider_id=second_provider.id, price="210.00"),
+            format="json",
+        )
+        self.assertEqual(second_response.status_code, status.HTTP_201_CREATED)
+        losing = Bid.objects.get(pk=second_response.data["id"])
+
+        self.authenticate(self.client_user)
+        accept = self.client.post(reverse("bid-accept", args=[winning.id]))
+
+        self.assertEqual(accept.status_code, status.HTTP_200_OK)
+        winning.refresh_from_db()
+        losing.refresh_from_db()
+        service_request.refresh_from_db()
+        self.assertEqual(winning.status, Bid.Status.ACCEPTED)
+        self.assertEqual(losing.status, Bid.Status.REJECTED)
+        self.assertEqual(service_request.status, ServiceRequest.Status.AWARDED)
+        self.assertTrue(Booking.objects.filter(bid=winning).exists())
+
+    def test_only_request_owner_can_accept_or_reject_bids(self):
+        service_request = self.create_request()
+        bid = self.submit_bid(service_request)
+        self.authenticate(self.other_client)
+
+        accept = self.client.post(reverse("bid-accept", args=[bid.id]))
+        reject = self.client.post(reverse("bid-reject", args=[bid.id]))
+
+        self.assertEqual(accept.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(reject.status_code, status.HTTP_403_FORBIDDEN)
+        bid.refresh_from_db()
+        self.assertEqual(bid.status, Bid.Status.SUBMITTED)
+
+    def test_client_rejects_bid(self):
+        service_request = self.create_request()
+        bid = self.submit_bid(service_request)
+        self.authenticate(self.client_user)
+
+        response = self.client.post(reverse("bid-reject", args=[bid.id]))
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        bid.refresh_from_db()
+        self.assertEqual(bid.status, Bid.Status.REJECTED)
+        service_request.refresh_from_db()
+        self.assertEqual(service_request.status, ServiceRequest.Status.OPEN)
