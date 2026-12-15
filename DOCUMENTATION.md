@@ -27,9 +27,11 @@ Refer to `CONTEXT.md` for product requirements, domain definitions and business 
 |---|---|
 | `Backend/` | Django configuration, settings and root URL routing. |
 | `api/` | Domain models, serializers, views, permissions and API routes. |
+| `api/views/` | Domain view modules: auth, catalog, providers, marketplace, service requests, bids and placeholders. |
 | `api/services/` | Service-layer domain operations shared by views and management commands. |
 | PostgreSQL | Primary relational database. |
 | Django REST Framework | API development, serialization and permissions. |
+| drf-spectacular | OpenAPI 3 schema generation, Swagger UI and ReDoc. |
 | SimpleJWT | Access and refresh token authentication. |
 | Docker Compose | Local database infrastructure. |
 
@@ -90,8 +92,8 @@ Important database constraints include:
 - Unique usernames and provider administration relationships.
 - Unique provider specialties and service areas.
 - One match per request/provider pair.
-- One active bid per request/provider pair.
-- Unique bid versions and quote versions.
+- One active bid per request/provider pair, with unique versions per provider.
+- Requests track a `version`; bids record `request_version` and `requires_review` so stale bids cannot be accepted without provider revalidation.
 - Referential integrity between requests, bids, quotes, bookings and payments.
 
 The schema reflects the v2 domain model. Consult `api/models.py` for authoritative field definitions and constraints.
@@ -102,6 +104,14 @@ Base path: `/api/v1/`
 
 Routes are defined without trailing slashes.
 
+OpenAPI documentation:
+
+- `GET /api/schema` — OpenAPI 3.0.3 schema (YAML; use `Accept: application/json` for JSON).
+- `/api/docs` (also `/swagger`) — Swagger UI with JWT bearer authorization.
+- `/api/redoc` — ReDoc reference.
+
+These documentation endpoints currently allow anonymous access; restrict them in production if they should not be public.
+
 The API is organized into these resource groups:
 
 | Resource | Main operations |
@@ -110,9 +120,9 @@ The API is organized into these resource groups:
 | Users | Current-user profile. |
 | Providers | Profile management and administrator management. |
 | Provider configuration | Specialties, service areas and notification preferences. |
-| Marketplace | Open requests and recommendations. |
-| Service requests | Creation, editing, cancellation and history. |
-| Bids | Submission, revision, withdrawal, acceptance and rejection. |
+| Marketplace | Open request discovery with approximate location. |
+| Service requests | Creation, editing, cancellation, history, time windows and attachments. |
+| Bids | Submission, revision, provider review, withdrawal, acceptance and rejection. |
 | Quotes | Creation, approval and rejection. |
 | Messages | Client-provider communication. |
 | Bookings | Listing, cancellation and completion. |
@@ -129,34 +139,30 @@ Important API conventions:
 - Use appropriate HTTP status codes for validation, authorization and conflict errors.
 - Enforce authentication and role-based permissions on protected resources.
 
-The complete endpoint inventory and request/response examples should be maintained separately in an API reference when needed.
+The generated OpenAPI schema is the authoritative endpoint reference.
 
 ## 6. Implementation Status
-
-The current implementation is limited to authentication and provider profile management.
 
 | Feature | Status |
 |---|---|
 | Registration and authentication | Implemented |
 | JWT refresh and logout | Implemented |
-| Current-user endpoint | Implemented |
-| Provider registration | Implemented |
-| Provider profile CRUD | Implemented |
-| Provider administrator management | Implemented |
+| Current-user endpoint | Implemented (`GET`; `PATCH` pending) |
+| Provider registration, profile CRUD and administrator management | Implemented |
+| Service requests (create, edit, cancel, expiration, history, time windows, attachments) | Implemented |
+| Marketplace discovery with address privacy | Implemented |
+| Bids (submit, revise, review, withdraw, accept, reject) | Implemented |
+| OpenAPI schema, Swagger UI and ReDoc | Implemented |
 | Provider specialties and service areas | Pending |
 | Notification preferences | Pending |
-| Service requests and marketplace | Pending |
 | Matching and notifications | Pending |
-| Bids and quotes | Pending |
-| Messaging | Pending |
+| Quotes and messaging | Pending |
 | Bookings and payments | Pending |
 | Warranty claims and reviews | Pending |
 
-The v2 database schema and initial migration are implemented.
+Requests auto-close on expiration when accessed or via `manage.py close_expired_requests`. Bid acceptance is transactional, rejects stale unreviewed bids, awards the request and creates a booking. Unimplemented endpoints return `501 Not Implemented`.
 
-Most domain endpoints currently return `501 Not Implemented`. Some catalog endpoints remain placeholders.
-
-Automated tests currently cover authentication and provider profile management.
+Automated tests cover authentication, provider profiles, service requests, marketplace privacy, bid lifecycle and OpenAPI documentation (80 tests).
 
 ## 7. Development Workflow
 
@@ -186,6 +192,12 @@ Check for uncommitted model changes:
 
 ```powershell
 .\.venv\Scripts\python.exe manage.py test api -v 2
+```
+
+Validate the OpenAPI schema:
+
+```powershell
+.\.venv\Scripts\python.exe manage.py spectacular --validate
 ```
 
 ### Database lifecycle
@@ -219,6 +231,7 @@ Before production deployment, ensure:
 - Configured media storage for uploaded files.
 - JWT authentication and permissions on every protected endpoint.
 - Dedicated serializers for public and private request representations.
+- Restrict or disable `/api/schema`, `/api/docs` and `/api/redoc` in production if they should not be public.
 
 **Critical privacy requirement:** The Client's exact address must never be exposed through marketplace responses or notifications. Only the Provider awarded the request may access it after bid acceptance.
 

@@ -5,7 +5,7 @@
 
 Django + PostgreSQL backend for a request-driven service marketplace. Clients publish service requests, providers send bids, and an accepted bid becomes a booking with upfront payment, payout after completion, and warranty tracking.
 
-> **Status:** early development. The v2 data model, initial migration, URL routing, JWT authentication, provider profile CRUD and 43 API tests are in place. The remaining v2 domain endpoints are registered but return `501 Not Implemented` — see [DOCUMENTATION.md](DOCUMENTATION.md) for the exact status of every endpoint.
+> **Status:** active development. Authentication, provider profiles, service requests, marketplace discovery, bids and OpenAPI/Swagger documentation are implemented. Remaining domain endpoints are registered but return `501 Not Implemented` — see [DOCUMENTATION.md](DOCUMENTATION.md) for details.
 
 > **AI-generated documentation:** This document was partially generated with AI assistance. It reflects the repository state at the time of writing and should be reviewed and maintained as the project evolves.
 
@@ -14,8 +14,9 @@ Django + PostgreSQL backend for a request-driven service marketplace. Clients pu
 | Layer | Technology |
 | --- | --- |
 | Language | Python 3.14 |
-| Framework | Django 6.1.3 |
-| API toolkit | Django REST Framework 3.18 (configured; domain views are still plain Django stubs) |
+| Framework | Django 6.1.4 |
+| API toolkit | Django REST Framework 3.18 |
+| OpenAPI docs | drf-spectacular 0.30 (Swagger UI + ReDoc) |
 | Authentication | SimpleJWT 5.5 (access + refresh, token blacklist) |
 | Database | PostgreSQL 16 (Docker) |
 | DB driver | psycopg 3 |
@@ -71,6 +72,8 @@ docker compose up -d db
 
 The API is served at `http://127.0.0.1:8000/api/v1/`.
 
+API documentation: Swagger UI at `http://127.0.0.1:8000/api/docs`, ReDoc at `/api/redoc`, and the raw OpenAPI schema at `/api/schema`.
+
 ### 5. Run the tests
 
 ```powershell
@@ -83,21 +86,22 @@ The API is served at `http://127.0.0.1:8000/api/v1/`.
 ZigZig/
 ├── Backend/                 # Django project (settings, root URLs, WSGI/ASGI)
 │   ├── settings.py
-│   ├── urls.py              # mounts the API at /api/v1/
+│   ├── urls.py              # mounts the API at /api/v1/ and schema/docs routes
 │   ├── asgi.py
 │   └── wsgi.py
 ├── api/                     # Main Django app
 │   ├── models.py            # v2 marketplace models
 │   ├── urls.py              # v2 API routes
-│   ├── views.py             # Auth + provider profile implementation, domain stubs
-│   ├── serializers.py       # Provider serializers
+│   ├── views/               # Domain view modules (auth, providers, marketplace, requests, bids)
+│   ├── serializers.py       # Provider, request, bid and OpenAPI serializers
 │   ├── permissions.py       # IsProviderAdmin
 │   ├── services/
 │   │   └── service_requests.py  # Expiration logic used by views and commands
-│   ├── tests.py             # 43 API tests
+│   ├── management/commands/
+│   │   └── close_expired_requests.py  # Closes overdue requests
+│   ├── tests.py             # API tests
 │   ├── admin.py
-│   └── migrations/
-│       └── 0001_initial.py  # v2 schema
+│   └── migrations/          # 0001_initial, 0002_service_request_management
 ├── docker-compose.yml       # PostgreSQL 16 service
 ├── Dockerfile               # Production image (Gunicorn)
 ├── .dockerignore
@@ -139,7 +143,7 @@ GitHub Actions runs automatically:
 
 - **CI** (`.github/workflows/ci.yml`) on push to `main` and on pull requests: PostgreSQL
   16 service, dependency install, `manage.py check`, missing-migration check, the
-  43-test suite, and a Docker image build.
+  API test suite, and a Docker image build.
 - **CD** (`.github/workflows/cd.yml`) on `v*` tags or manual dispatch: runs CI, then builds
   the `Dockerfile` image and publishes it to GitHub Container Registry as
   `ghcr.io/edubgou/zigzig`.
@@ -158,5 +162,5 @@ for details.
 
 ## Documentation
 
-- [DOCUMENTATION.md](DOCUMENTATION.md) — architecture, environment variables, v2 data model, complete endpoint reference, and known limitations.
+- [DOCUMENTATION.md](DOCUMENTATION.md) — architecture, configuration, data model, API and OpenAPI documentation, implementation status and security notes.
 - [CONTEXT.md](CONTEXT.md) — product overview, glossary, functional requirements, pricing models, and business rules BR01–BR26.
