@@ -112,35 +112,6 @@ OpenAPI documentation:
 
 These documentation endpoints currently allow anonymous access; restrict them in production if they should not be public.
 
-The API is organized into these resource groups:
-
-| Resource | Main operations |
-|---|---|
-| Authentication | Registration, login, refresh and logout. |
-| Users | Current-user profile. |
-| Providers | Profile management and administrator management. |
-| Provider configuration | Specialties, service areas and notification preferences. |
-| Marketplace | Open request discovery with approximate location. |
-| Service requests | Creation, editing, cancellation, history, time windows and attachments. |
-| Bids | Submission, revision, provider review, withdrawal, acceptance and rejection. |
-| Quotes | Creation, approval and rejection. |
-| Messages | Client-provider communication. |
-| Bookings | Listing, cancellation and completion. |
-| Payments | Payment creation and status retrieval. |
-| Warranties | Claims, evidence and resolution. |
-| Notifications | Listing and read-status management. |
-| Reviews | Provider feedback. |
-
-Important API conventions:
-
-- Use `POST` actions for explicit state transitions.
-- Use `PATCH` for partial resource updates.
-- Use `PUT` for complete configuration updates where appropriate.
-- Use appropriate HTTP status codes for validation, authorization and conflict errors.
-- Enforce authentication and role-based permissions on protected resources.
-
-The generated OpenAPI schema is the authoritative endpoint reference.
-
 ## 6. Implementation Status
 
 | Feature | Status |
