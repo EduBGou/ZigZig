@@ -44,8 +44,11 @@ urlpatterns = [
     path('service-requests/<int:id>/review', views.service_request_review, name='service-request-review'),
 
     # --- Bids and quotes ---
+    path('bids', views.bids, name='bids'),
     path('bids/<int:id>', views.bid_detail, name='bid-detail'),
     path('bids/<int:id>/revise', views.bid_revise, name='bid-revise'),
+    path('bids/<int:id>/review', views.bid_review, name='bid-review'),
+    path('bids/<int:id>/revalidate', views.bid_review, name='bid-revalidate'),
     path('bids/<int:id>/withdraw', views.bid_withdraw, name='bid-withdraw'),
     path('bids/<int:id>/accept', views.bid_accept, name='bid-accept'),
     path('bids/<int:id>/reject', views.bid_reject, name='bid-reject'),

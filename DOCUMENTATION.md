@@ -27,6 +27,7 @@ Refer to `CONTEXT.md` for product requirements, domain definitions and business 
 |---|---|
 | `Backend/` | Django configuration, settings and root URL routing. |
 | `api/` | Domain models, serializers, views, permissions and API routes. |
+| `api/services/` | Service-layer domain operations shared by views and management commands. |
 | PostgreSQL | Primary relational database. |
 | Django REST Framework | API development, serialization and permissions. |
 | SimpleJWT | Access and refresh token authentication. |
@@ -34,7 +35,7 @@ Refer to `CONTEXT.md` for product requirements, domain definitions and business 
 
 ### Request flow
 
-HTTP request → URL routing → DRF views → serializers and permissions → Django ORM → PostgreSQL.
+HTTP request → URL routing → DRF views → serializers, permissions and services → Django ORM → PostgreSQL.
 
 Domain operations involving important state transitions must enforce authorization and transactional consistency.
 

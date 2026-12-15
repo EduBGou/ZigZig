@@ -92,6 +92,8 @@ ZigZig/
 │   ├── views.py             # Auth + provider profile implementation, domain stubs
 │   ├── serializers.py       # Provider serializers
 │   ├── permissions.py       # IsProviderAdmin
+│   ├── services/
+│   │   └── service_requests.py  # Expiration logic used by views and commands
 │   ├── tests.py             # 43 API tests
 │   ├── admin.py
 │   └── migrations/

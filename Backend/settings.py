@@ -10,8 +10,38 @@ REST_FRAMEWORK = {
     "DEFAULT_PERMISSION_CLASSES": [
         "rest_framework.permissions.IsAuthenticated",
     ],
+    "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
     "DEFAULT_THROTTLE_RATES": {
         "login": "5/min",
+    },
+}
+
+SPECTACULAR_SETTINGS = {
+    "TITLE": "ZigZig API",
+    "DESCRIPTION": (
+        "Request-driven service marketplace API. Clients publish service requests, "
+        "providers discover them and submit bids, and accepted bids become bookings."
+    ),
+    "VERSION": "1.0.0",
+    "SERVE_INCLUDE_SCHEMA": False,
+    "COMPONENT_SPLIT_REQUEST": True,
+    "SORT_OPERATIONS": False,
+    "SWAGGER_UI_SETTINGS": {
+        "deepLinking": True,
+        "persistAuthorization": True,
+        "displayOperationId": False,
+    },
+    "TAGS": [
+        {"name": "Authentication", "description": "Registration, login and token management."},
+        {"name": "Users", "description": "Current-user profile."},
+        {"name": "Providers", "description": "Provider profiles and administrators."},
+        {"name": "Marketplace", "description": "Request discovery for providers."},
+        {"name": "Service requests", "description": "Client request creation and management."},
+        {"name": "Bids", "description": "Provider bids, reviews, acceptance and rejection."},
+    ],
+    "ENUM_NAME_OVERRIDES": {
+        "ServiceRequestStatusEnum": "api.models.ServiceRequest.Status",
+        "BidStatusEnum": "api.models.Bid.Status",
     },
 }
 
@@ -21,7 +51,7 @@ SIMPLE_JWT = {
     "ROTATE_REFRESH_TOKENS": True,
     "BLACKLIST_AFTER_ROTATION": True,
     "UPDATE_LAST_LOGIN": True,
-    "AUTH_HEADER_TYPES": ("Bearer")
+    "AUTH_HEADER_TYPES": ("Bearer",)
 }
 
 AUTH_USER_MODEL = "api.User"
@@ -65,6 +95,7 @@ INSTALLED_APPS = [
     "rest_framework",
     "rest_framework_simplejwt",
     "rest_framework_simplejwt.token_blacklist",
+    "drf_spectacular",
     "corsheaders",
     "api",
 ]
