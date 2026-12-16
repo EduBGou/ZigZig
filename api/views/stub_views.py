@@ -7,14 +7,6 @@ def _not_implemented(request, **kwargs):
     return JsonResponse({"detail": "not implemented."}, status=501)
 
 
-def provider_specialties(request, id):
-    return _not_implemented(request)
-
-
-def provider_service_areas(request, id):
-    return _not_implemented(request)
-
-
 def provider_notification_preferences(request, id):
     return _not_implemented(request)
 
