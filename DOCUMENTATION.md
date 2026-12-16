@@ -124,7 +124,7 @@ These documentation endpoints currently allow anonymous access; restrict them in
 | Marketplace discovery with address privacy | Implemented |
 | Bids (submit, revise, review, withdraw, accept, reject) | Implemented |
 | OpenAPI schema, Swagger UI and ReDoc | Implemented |
-| Provider specialties and service areas | Pending |
+| Provider specialties and service areas | Implemented |
 | Notification preferences | Pending |
 | Matching and notifications | Pending |
 | Quotes and messaging | Pending |
@@ -133,7 +133,7 @@ These documentation endpoints currently allow anonymous access; restrict them in
 
 Requests auto-close on expiration when accessed or via `manage.py close_expired_requests`. Bid acceptance is transactional, rejects stale unreviewed bids, awards the request and creates a booking. Unimplemented endpoints return `501 Not Implemented`.
 
-Automated tests cover authentication, provider profiles, service requests, marketplace privacy, bid lifecycle and OpenAPI documentation (80 tests).
+Automated tests cover authentication, provider profiles, provider specialties and service areas, service requests, marketplace privacy, bid lifecycle and OpenAPI documentation (92 tests).
 
 ## 7. Development Workflow
 

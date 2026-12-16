@@ -14,6 +14,8 @@ from .models import (
     Booking,
     Provider,
     ProviderAdmin,
+    ProviderServiceArea,
+    ProviderSpecialty,
     Service,
     ServiceRequest,
 )
@@ -641,6 +643,238 @@ class ProviderAdminManagementTests(ProviderTestBase):
         )
 
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+
+class ProviderSpecialtyManagementTests(ProviderTestBase):
+    def setUp(self):
+        self.admin = self.create_user(email="admin@example.com", username="admin")
+        self.provider = self.create_provider(self.admin)
+        self.other = self.create_user(email="other@example.com", username="other")
+        self.service = Service.objects.create(
+            name="House cleaning",
+            category=Service.Category.CLEANING_ORGANIZATION,
+            description="Cleaning services.",
+        )
+        self.second_service = Service.objects.create(
+            name="Gardening",
+            category=Service.Category.BACKYARD_OUTDOOR,
+        )
+
+    def test_specialties_are_publicly_listed(self):
+        ProviderSpecialty.objects.create(
+            provider=self.provider, service=self.service
+        )
+        self.client.force_authenticate(user=None)
+
+        response = self.client.get(
+            reverse("provider-specialties", args=[self.provider.id])
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data), 1)
+        self.assertEqual(response.data[0]["service"], self.service.id)
+        self.assertEqual(response.data[0]["service_id"], self.service.id)
+        self.assertEqual(response.data[0]["service_name"], "House cleaning")
+
+    def test_provider_admin_adds_multiple_specialties(self):
+        self.authenticate(self.admin)
+
+        first = self.client.post(
+            reverse("provider-specialties", args=[self.provider.id]),
+            {"service_id": self.service.id},
+            format="json",
+        )
+        second = self.client.post(
+            reverse("provider-specialties", args=[self.provider.id]),
+            {"service": self.second_service.name},
+            format="json",
+        )
+
+        self.assertEqual(first.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(second.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(
+            ProviderSpecialty.objects.filter(provider=self.provider).count(), 2
+        )
+
+    def test_cannot_add_duplicate_or_unknown_specialty(self):
+        ProviderSpecialty.objects.create(
+            provider=self.provider, service=self.service
+        )
+        self.authenticate(self.admin)
+
+        duplicate = self.client.post(
+            reverse("provider-specialties", args=[self.provider.id]),
+            {"service_id": self.service.id},
+            format="json",
+        )
+        unknown = self.client.post(
+            reverse("provider-specialties", args=[self.provider.id]),
+            {"service_id": 99999},
+            format="json",
+        )
+
+        self.assertEqual(duplicate.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(unknown.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(ProviderSpecialty.objects.count(), 1)
+
+    def test_unauthorized_user_cannot_modify_specialties(self):
+        self.authenticate(self.other)
+
+        add = self.client.post(
+            reverse("provider-specialties", args=[self.provider.id]),
+            {"service_id": self.service.id},
+            format="json",
+        )
+        self.authenticate(None)
+        self.assertEqual(add.status_code, status.HTTP_403_FORBIDDEN)
+
+        add = self.client.post(
+            reverse("provider-specialties", args=[self.provider.id]),
+            {"service_id": self.service.id},
+            format="json",
+        )
+        self.assertEqual(add.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertEqual(ProviderSpecialty.objects.count(), 0)
+
+    def test_provider_admin_removes_specialty(self):
+        specialty = ProviderSpecialty.objects.create(
+            provider=self.provider, service=self.service
+        )
+        self.authenticate(self.admin)
+
+        response = self.client.delete(
+            f"{reverse('provider-specialties', args=[self.provider.id])}"
+            f"?service_id={self.service.id}"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertFalse(ProviderSpecialty.objects.filter(pk=specialty.id).exists())
+
+    def test_removing_missing_specialty_returns_404(self):
+        self.authenticate(self.admin)
+
+        response = self.client.delete(
+            f"{reverse('provider-specialties', args=[self.provider.id])}"
+            f"?service_id={self.service.id}"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_non_admin_cannot_remove_specialty(self):
+        ProviderSpecialty.objects.create(
+            provider=self.provider, service=self.service
+        )
+        self.authenticate(self.other)
+
+        response = self.client.delete(
+            f"{reverse('provider-specialties', args=[self.provider.id])}"
+            f"?service_id={self.service.id}"
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(ProviderSpecialty.objects.count(), 1)
+
+
+class ProviderServiceAreaManagementTests(ProviderTestBase):
+    def setUp(self):
+        self.admin = self.create_user(email="admin@example.com", username="admin")
+        self.provider = self.create_provider(self.admin)
+        self.other = self.create_user(email="other@example.com", username="other")
+
+    def test_service_areas_are_publicly_listed(self):
+        ProviderServiceArea.objects.create(
+            provider=self.provider, city="Sao Paulo", state="SP"
+        )
+        self.client.force_authenticate(user=None)
+
+        response = self.client.get(
+            reverse("provider-service-areas", args=[self.provider.id])
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data), 1)
+        self.assertEqual(response.data[0]["city"], "Sao Paulo")
+        self.assertEqual(response.data[0]["state"], "SP")
+
+    def test_provider_admin_adds_and_removes_service_area(self):
+        self.authenticate(self.admin)
+
+        add = self.client.post(
+            reverse("provider-service-areas", args=[self.provider.id]),
+            {"city": "Sao Paulo", "state": "sp"},
+            format="json",
+        )
+        self.assertEqual(add.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(add.data["state"], "SP")
+        self.assertEqual(ProviderServiceArea.objects.count(), 1)
+
+        remove = self.client.delete(
+            f"{reverse('provider-service-areas', args=[self.provider.id])}"
+            "?city=Sao%20Paulo&state=SP"
+        )
+        self.assertEqual(remove.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertEqual(ProviderServiceArea.objects.count(), 0)
+
+    def test_duplicate_and_invalid_service_areas_are_rejected(self):
+        ProviderServiceArea.objects.create(
+            provider=self.provider, city="Sao Paulo", state="SP"
+        )
+        self.authenticate(self.admin)
+
+        duplicate = self.client.post(
+            reverse("provider-service-areas", args=[self.provider.id]),
+            {"city": "sao paulo", "state": "sp"},
+            format="json",
+        )
+        invalid = self.client.post(
+            reverse("provider-service-areas", args=[self.provider.id]),
+            {"city": "Rio de Janeiro", "state": "Rio"},
+            format="json",
+        )
+        missing = self.client.post(
+            reverse("provider-service-areas", args=[self.provider.id]),
+            {"state": "RJ"},
+            format="json",
+        )
+
+        self.assertEqual(duplicate.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(invalid.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(missing.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(ProviderServiceArea.objects.count(), 1)
+
+    def test_unauthorized_user_cannot_modify_service_areas(self):
+        ProviderServiceArea.objects.create(
+            provider=self.provider, city="Sao Paulo", state="SP"
+        )
+        self.authenticate(self.other)
+
+        add = self.client.post(
+            reverse("provider-service-areas", args=[self.provider.id]),
+            {"city": "Rio de Janeiro", "state": "RJ"},
+            format="json",
+        )
+        remove = self.client.delete(
+            f"{reverse('provider-service-areas', args=[self.provider.id])}"
+            "?city=Sao%20Paulo&state=SP"
+        )
+
+        self.assertEqual(add.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(remove.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(ProviderServiceArea.objects.count(), 1)
+
+    def test_provider_detail_includes_specialties_and_service_areas(self):
+        ProviderServiceArea.objects.create(
+            provider=self.provider, city="Sao Paulo", state="SP"
+        )
+        self.client.force_authenticate(user=None)
+
+        response = self.client.get(
+            reverse("provider-detail", args=[self.provider.id])
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["specialties"], [])
+        self.assertEqual(len(response.data["service_areas"]), 1)
 
 
 class ServiceRequestTestBase(ProviderTestBase):

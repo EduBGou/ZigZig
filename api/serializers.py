@@ -6,6 +6,8 @@ from .models import (
     Bid,
     Provider,
     ProviderAdmin,
+    ProviderServiceArea,
+    ProviderSpecialty,
     RequestAttachment,
     RequestStatusHistory,
     RequestTimeWindow,
@@ -32,13 +34,77 @@ class ProviderAdminSerializer(serializers.ModelSerializer):
         fields = ["id", "user"]
 
 
+class ProviderSpecialtySerializer(serializers.ModelSerializer):
+    """A catalog service declared by a provider."""
+
+    service_id = serializers.IntegerField(source="service.id", read_only=True)
+    service_name = serializers.CharField(source="service.name", read_only=True)
+    service_category = serializers.CharField(source="service.category", read_only=True)
+
+    class Meta:
+        model = ProviderSpecialty
+        fields = [
+            "id",
+            "service",
+            "service_id",
+            "service_name",
+            "service_category",
+        ]
+        read_only_fields = fields
+
+
+class ProviderServiceAreaSerializer(serializers.ModelSerializer):
+    """A city/state pair where a provider accepts jobs."""
+
+    class Meta:
+        model = ProviderServiceArea
+        fields = ["id", "city", "state"]
+        read_only_fields = ["id"]
+
+
+class ProviderSpecialtyInputSerializer(serializers.Serializer):
+    """Documentation and validation helper for adding a provider specialty."""
+
+    service_id = serializers.IntegerField(required=False)
+    service = serializers.JSONField(required=False)
+    service_name = serializers.CharField(required=False, allow_blank=True)
+    name = serializers.CharField(required=False, allow_blank=True)
+
+
+class ProviderServiceAreaInputSerializer(serializers.Serializer):
+    """Documentation and validation helper for adding a provider service area."""
+
+    city = serializers.CharField(max_length=100, required=False, allow_blank=True)
+    state = serializers.CharField(max_length=2, required=False, allow_blank=True)
+    service_area = serializers.JSONField(required=False)
+    area = serializers.JSONField(required=False)
+    location = serializers.JSONField(required=False)
+
+
 class ProviderSerializer(serializers.ModelSerializer):
     admins = ProviderAdminSerializer(many=True, read_only=True)
+    specialties = ProviderSpecialtySerializer(many=True, read_only=True)
+    service_areas = ProviderServiceAreaSerializer(many=True, read_only=True)
 
     class Meta:
         model = Provider
-        fields = ["id", "name", "type", "description", "created_at", "admins"]
-        read_only_fields = ["id", "created_at", "admins"]
+        fields = [
+            "id",
+            "name",
+            "type",
+            "description",
+            "created_at",
+            "admins",
+            "specialties",
+            "service_areas",
+        ]
+        read_only_fields = [
+            "id",
+            "created_at",
+            "admins",
+            "specialties",
+            "service_areas",
+        ]
         extra_kwargs = {
             "description": {"required": True, "allow_blank": False},
         }
