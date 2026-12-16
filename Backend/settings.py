@@ -31,13 +31,23 @@ SPECTACULAR_SETTINGS = {
         "persistAuthorization": True,
         "displayOperationId": False,
     },
+    "REDOC_DIST": "https://cdn.jsdelivr.net/npm/redoc@2.5.4",
     "TAGS": [
-        {"name": "Authentication", "description": "Registration, login and token management."},
+        {
+            "name": "Authentication",
+            "description": "Registration, login and token management.",
+        },
         {"name": "Users", "description": "Current-user profile."},
         {"name": "Providers", "description": "Provider profiles and administrators."},
         {"name": "Marketplace", "description": "Request discovery for providers."},
-        {"name": "Service requests", "description": "Client request creation and management."},
-        {"name": "Bids", "description": "Provider bids, reviews, acceptance and rejection."},
+        {
+            "name": "Service requests",
+            "description": "Client request creation and management.",
+        },
+        {
+            "name": "Bids",
+            "description": "Provider bids, reviews, acceptance and rejection.",
+        },
     ],
     "ENUM_NAME_OVERRIDES": {
         "ServiceRequestStatusEnum": "api.models.ServiceRequest.Status",
@@ -51,7 +61,7 @@ SIMPLE_JWT = {
     "ROTATE_REFRESH_TOKENS": True,
     "BLACKLIST_AFTER_ROTATION": True,
     "UPDATE_LAST_LOGIN": True,
-    "AUTH_HEADER_TYPES": ("Bearer",)
+    "AUTH_HEADER_TYPES": ("Bearer",),
 }
 
 AUTH_USER_MODEL = "api.User"
@@ -176,4 +186,3 @@ MAILERS = {
         "BACKEND": "django.core.mail.backends.console.EmailBackend",
     },
 }
-
