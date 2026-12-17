@@ -13,6 +13,7 @@ from .. import serializers
 from ..models import ServiceRequest
 from ..services.service_requests import close_if_expired, expire_overdue_requests
 from .helpers import _is_awarded_provider, _request_queryset, _request_response
+from .search_views import search_service_requests
 
 
 MARKETPLACE_PARAMETERS = [
@@ -62,6 +63,21 @@ MARKETPLACE_PARAMETERS = [
 @permission_classes([IsAuthenticated])
 def marketplace_requests(request):
     """Open requests a Provider can discover. Always omits the exact address."""
+    if any(
+        parameter in request.query_params
+        for parameter in (
+            "search",
+            "q",
+            "filter",
+            "services",
+            "cities",
+            "states",
+            "page",
+            "page_size",
+        )
+    ):
+        return search_service_requests(request)
+
     expire_overdue_requests()
     queryset = _request_queryset().filter(
         status=ServiceRequest.Status.OPEN,
