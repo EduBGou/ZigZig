@@ -11,6 +11,8 @@ from .models import (
     RequestAttachment,
     RequestStatusHistory,
     RequestTimeWindow,
+    Review,
+    ReviewHistory,
     Service,
     ServiceRequest,
 )
@@ -85,6 +87,8 @@ class ProviderSerializer(serializers.ModelSerializer):
     admins = ProviderAdminSerializer(many=True, read_only=True)
     specialties = ProviderSpecialtySerializer(many=True, read_only=True)
     service_areas = ProviderServiceAreaSerializer(many=True, read_only=True)
+    average_rating = serializers.FloatField(read_only=True)
+    review_count = serializers.IntegerField(read_only=True)
 
     class Meta:
         model = Provider
@@ -97,6 +101,8 @@ class ProviderSerializer(serializers.ModelSerializer):
             "admins",
             "specialties",
             "service_areas",
+            "average_rating",
+            "review_count",
         ]
         read_only_fields = [
             "id",
@@ -104,6 +110,8 @@ class ProviderSerializer(serializers.ModelSerializer):
             "admins",
             "specialties",
             "service_areas",
+            "average_rating",
+            "review_count",
         ]
         extra_kwargs = {
             "description": {"required": True, "allow_blank": False},
@@ -154,9 +162,12 @@ class RequestAttachmentSerializer(serializers.ModelSerializer):
 
 
 class ProviderSummarySerializer(serializers.ModelSerializer):
+    average_rating = serializers.FloatField(read_only=True)
+    review_count = serializers.IntegerField(read_only=True)
+
     class Meta:
         model = Provider
-        fields = ["id", "name", "type"]
+        fields = ["id", "name", "type", "average_rating", "review_count"]
 
 
 class BidSerializer(serializers.ModelSerializer):
@@ -624,3 +635,81 @@ class RequestStatusHistorySerializer(serializers.ModelSerializer):
             "changed_by",
             "changed_at",
         ]
+
+
+class ReviewSerializer(serializers.ModelSerializer):
+    """Public representation of a client's review of a provider."""
+
+    client = ProviderAdminUserSerializer(read_only=True)
+    client_id = serializers.IntegerField(source="client.id", read_only=True)
+    provider = serializers.PrimaryKeyRelatedField(read_only=True)
+    provider_id = serializers.IntegerField(source="provider.id", read_only=True)
+    provider_name = serializers.CharField(source="provider.name", read_only=True)
+    edited_at = serializers.DateTimeField(source="updated_at", read_only=True)
+    last_edited_at = serializers.DateTimeField(source="updated_at", read_only=True)
+    modified_at = serializers.DateTimeField(source="updated_at", read_only=True)
+    edited = serializers.BooleanField(source="is_edited", read_only=True)
+    modified = serializers.BooleanField(source="is_edited", read_only=True)
+    is_modified = serializers.BooleanField(source="is_edited", read_only=True)
+
+    class Meta:
+        model = Review
+        fields = [
+            "id",
+            "client",
+            "client_id",
+            "service_request",
+            "provider",
+            "provider_id",
+            "provider_name",
+            "rating",
+            "comment",
+            "created_at",
+            "updated_at",
+            "edited_at",
+            "last_edited_at",
+            "modified_at",
+            "is_edited",
+            "edited",
+            "modified",
+            "is_modified",
+        ]
+        read_only_fields = fields
+
+
+class ReviewWriteSerializer(serializers.Serializer):
+    """Validate a review submission or edit."""
+
+    rating = serializers.IntegerField(min_value=1, max_value=5)
+    comment = serializers.CharField(
+        max_length=2000,
+        required=False,
+        allow_blank=True,
+        allow_null=True,
+    )
+
+    def validate_comment(self, value):
+        return value or ""
+
+
+class ReviewHistorySerializer(serializers.ModelSerializer):
+    changed_by = ProviderAdminUserSerializer(read_only=True)
+    client = ProviderAdminUserSerializer(read_only=True)
+
+    class Meta:
+        model = ReviewHistory
+        fields = [
+            "id",
+            "review",
+            "service_request",
+            "provider",
+            "client",
+            "action",
+            "rating",
+            "comment",
+            "previous_rating",
+            "previous_comment",
+            "changed_by",
+            "changed_at",
+        ]
+        read_only_fields = fields
