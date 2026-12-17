@@ -395,6 +395,42 @@ class ServiceRequestSerializer(serializers.ModelSerializer):
         return data
 
 
+class ServiceRequestSearchSerializer(serializers.ModelSerializer):
+    """Public search result for providers. Never exposes the exact address."""
+
+    client = ProviderAdminUserSerializer(read_only=True)
+    service_id = serializers.IntegerField(source="service.id", read_only=True)
+    service_name = serializers.CharField(source="service.name", read_only=True)
+    service_category = serializers.CharField(source="service.category", read_only=True)
+    category = serializers.CharField(source="service.category", read_only=True)
+    publication_date = serializers.DateTimeField(source="created_at", read_only=True)
+
+    class Meta:
+        model = ServiceRequest
+        fields = [
+            "id",
+            "client",
+            "service",
+            "service_id",
+            "service_name",
+            "service_category",
+            "category",
+            "title",
+            "description",
+            "status",
+            "city",
+            "state",
+            "neighborhood",
+            "budget_min",
+            "budget_max",
+            "flexible_schedule",
+            "created_at",
+            "publication_date",
+            "expires_at",
+        ]
+        read_only_fields = fields
+
+
 class BidCreateSerializer(serializers.Serializer):
     """Validate a bid submitted for a service request."""
 

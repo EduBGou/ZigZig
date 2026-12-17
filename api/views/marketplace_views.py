@@ -1,122 +1,37 @@
 """Provider marketplace views."""
 
-from django.db.models import Q
 from django.shortcuts import get_object_or_404
-from django.utils import timezone
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
-from rest_framework.response import Response
 
 from .. import serializers
-from ..models import ServiceRequest
-from ..services.service_requests import close_if_expired, expire_overdue_requests
+from ..services.service_requests import close_if_expired
 from .helpers import _is_awarded_provider, _request_queryset, _request_response
-
-
-MARKETPLACE_PARAMETERS = [
-    OpenApiParameter(
-        "service",
-        OpenApiTypes.STR,
-        OpenApiParameter.QUERY,
-        description="Service id or exact service name.",
-    ),
-    OpenApiParameter(
-        "category",
-        OpenApiTypes.STR,
-        OpenApiParameter.QUERY,
-        description="Service category slug.",
-    ),
-    OpenApiParameter("city", OpenApiTypes.STR, OpenApiParameter.QUERY),
-    OpenApiParameter("state", OpenApiTypes.STR, OpenApiParameter.QUERY),
-    OpenApiParameter(
-        "neighborhood",
-        OpenApiTypes.STR,
-        OpenApiParameter.QUERY,
-        description="Case-insensitive partial match.",
-    ),
-    OpenApiParameter("min_budget", OpenApiTypes.DECIMAL, OpenApiParameter.QUERY),
-    OpenApiParameter("max_budget", OpenApiTypes.DECIMAL, OpenApiParameter.QUERY),
-    OpenApiParameter(
-        "q",
-        OpenApiTypes.STR,
-        OpenApiParameter.QUERY,
-        description="Search in the request title and description.",
-    ),
-]
+from .search_views import SEARCH_PARAMETERS, search_service_requests
 
 
 @extend_schema(
     tags=["Marketplace"],
-    summary="Discover open service requests",
+    summary="Search and discover open service requests",
     description=(
-        "Lists open requests that have not expired. Only the approximate location "
-        "(city, state and neighborhood) is exposed; the exact address is never "
-        "returned by this endpoint."
+        "Lists open, non-expired service requests that are still accepting bids. "
+        "Accessible to any authenticated user. Exact addresses are never returned. "
+        "Filters are orthogonal and combined with AND: `search`/`q`, "
+        "`services`/`service`, `cities`/`city`, `states`/`state`, `category`, "
+        "`neighborhood`, `min_budget` and `max_budget`. Set `only_matching=true` "
+        "(provider-admin context required) to additionally restrict results to "
+        "the provider's specialties and service areas. Paginated."
     ),
-    parameters=MARKETPLACE_PARAMETERS,
-    responses=serializers.ServiceRequestSerializer(many=True),
+    parameters=SEARCH_PARAMETERS,
+    responses={200: serializers.ServiceRequestSearchSerializer(many=True)},
 )
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
 def marketplace_requests(request):
-    """Open requests a Provider can discover. Always omits the exact address."""
-    expire_overdue_requests()
-    queryset = _request_queryset().filter(
-        status=ServiceRequest.Status.OPEN,
-        expires_at__gt=timezone.now(),
-    )
-
-    service = request.query_params.get("service")
-    if service:
-        if str(service).isdigit():
-            queryset = queryset.filter(service_id=service)
-        else:
-            queryset = queryset.filter(service__name__iexact=service)
-
-    category = request.query_params.get("category") or request.query_params.get(
-        "service_category"
-    )
-    if category:
-        queryset = queryset.filter(service__category=category)
-
-    city = request.query_params.get("city")
-    if city:
-        queryset = queryset.filter(city__iexact=city)
-
-    state = request.query_params.get("state")
-    if state:
-        queryset = queryset.filter(state__iexact=state)
-
-    neighborhood = request.query_params.get("neighborhood")
-    if neighborhood:
-        queryset = queryset.filter(neighborhood__icontains=neighborhood)
-
-    max_budget = request.query_params.get("max_budget")
-    if max_budget:
-        queryset = queryset.filter(
-            Q(budget_min__isnull=True) | Q(budget_min__lte=max_budget)
-        )
-
-    min_budget = request.query_params.get("min_budget")
-    if min_budget:
-        queryset = queryset.filter(
-            Q(budget_max__isnull=True) | Q(budget_max__gte=min_budget)
-        )
-
-    search = request.query_params.get("q") or request.query_params.get("search")
-    if search:
-        queryset = queryset.filter(
-            Q(title__icontains=search) | Q(description__icontains=search)
-        )
-
-    serializer = serializers.ServiceRequestSerializer(
-        queryset,
-        many=True,
-        context={"include_private": False, "include_bids": False},
-    )
-    return Response(serializer.data)
+    """Unified marketplace browse/search endpoint."""
+    return search_service_requests(request)
 
 
 @extend_schema(

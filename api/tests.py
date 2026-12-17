@@ -1180,11 +1180,11 @@ class ServiceRequestMarketplaceTests(ServiceRequestTestBase):
         )
 
         self.assertEqual(listing.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(listing.data), 1)
-        self.assertEqual(listing.data[0]["neighborhood"], "Pinheiros")
-        self.assertNotIn("address_line", listing.data[0])
-        self.assertNotIn("postal_code", listing.data[0])
-        self.assertNotIn("latitude", listing.data[0])
+        self.assertEqual(len(listing.data["results"]), 1)
+        self.assertEqual(listing.data["results"][0]["neighborhood"], "Pinheiros")
+        self.assertNotIn("address_line", listing.data["results"][0])
+        self.assertNotIn("postal_code", listing.data["results"][0])
+        self.assertNotIn("latitude", listing.data["results"][0])
 
         self.assertEqual(detail.status_code, status.HTTP_200_OK)
         self.assertEqual(detail.data["city"], "Sao Paulo")
@@ -1249,7 +1249,7 @@ class ServiceRequestMarketplaceTests(ServiceRequestTestBase):
         response = self.client.get(reverse("marketplace-requests"))
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(response.data, [])
+        self.assertEqual(response.data["results"], [])
         expired.refresh_from_db()
         self.assertEqual(expired.status, ServiceRequest.Status.EXPIRED)
 
@@ -1272,8 +1272,8 @@ class ServiceRequestMarketplaceTests(ServiceRequestTestBase):
         )
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(response.data), 1)
-        self.assertEqual(response.data[0]["id"], matching.id)
+        self.assertEqual(len(response.data["results"]), 1)
+        self.assertEqual(response.data["results"][0]["id"], matching.id)
 
 
 class ServiceRequestExpirationTests(ServiceRequestTestBase):
