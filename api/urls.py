@@ -31,18 +31,10 @@ urlpatterns = [
     # --- Provider marketplace and matches ---
     path('marketplace/requests', views.marketplace_requests, name='marketplace-requests'),
     path('marketplace/requests/<int:id>', views.marketplace_request_detail, name='marketplace-request-detail'),
-    path('matches', views.service_request_search, name='matches'),
+    path('matches', views.matches, name='matches'),
     path('matches/<int:id>/dismiss', views.match_dismiss, name='match-dismiss'),
 
     # --- Service requests ---
-    path('service-requests/search', views.service_request_search, name='service-request-search'),
-    path('service-requests/search', views.service_request_search, name='service-requests-search'),
-    path('marketplace/requests/search', views.service_request_search, name='marketplace-request-search'),
-    path('marketplace/requests/search', views.service_request_search, name='marketplace-requests-search'),
-    path('requests/search', views.service_request_search, name='request-search'),
-    path('providers/requests/search', views.service_request_search, name='provider-request-search'),
-    path('providers/service-requests/search', views.service_request_search, name='provider-service-request-search'),
-    path('search/service-requests', views.service_request_search, name='search-service-requests'),
     path('service-requests', views.service_requests, name='service-requests'),
     path('service-requests/<int:id>', views.service_request_detail, name='service-request-detail'),
     path('service-requests/<int:id>/cancel', views.service_request_cancel, name='service-request-cancel'),
