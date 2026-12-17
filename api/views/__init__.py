@@ -26,7 +26,6 @@ from .provider_views import (
     provider_service_areas,
     provider_specialties,
 )
-from .search_views import service_request_search
 from .service_request_views import (
     service_request_bids,
     service_request_cancel,
@@ -109,7 +108,6 @@ __all__ = [
     "service_request_history",
     "service_request_messages",
     "service_request_review",
-    "service_request_search",
     "service_requests",
     "services",
     "warranty_claim_detail",

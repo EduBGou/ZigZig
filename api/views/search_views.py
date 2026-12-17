@@ -1,26 +1,28 @@
-"""Provider-facing service request search views."""
+"""Provider-facing service request search implementation.
+
+The public entry point is ``GET /marketplace/requests`` (see
+``marketplace_views.marketplace_requests``). This module holds the shared
+query builder used by that endpoint.
+
+Filtering is orthogonal: every supplied filter is combined with AND. The
+optional ``only_matching=true`` flag is an additive preset that restricts
+results to the authenticated provider's specialties and service areas; it
+requires a provider-admin context and is combined with any explicit filters.
+"""
 
 import json
+from decimal import Decimal, InvalidOperation
 
 from django.db.models import Q
 from django.utils import timezone
 from drf_spectacular.types import OpenApiTypes
-from drf_spectacular.utils import OpenApiParameter, extend_schema
-from rest_framework.decorators import api_view, permission_classes
+from drf_spectacular.utils import OpenApiParameter
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.pagination import PageNumberPagination
-from rest_framework.permissions import IsAuthenticated
-from rest_framework.response import Response
 
 from ..models import Bid, ProviderAdmin, Service, ServiceRequest
 from ..serializers import ServiceRequestSearchSerializer
 from ..services.service_requests import expire_overdue_requests
-
-
-FILTER_NONE = "none"
-FILTER_PROFILE = "profile"
-FILTER_CUSTOM = "custom"
-FILTER_MODES = (FILTER_NONE, FILTER_PROFILE, FILTER_CUSTOM)
 
 
 SEARCH_PARAMETERS = [
@@ -30,17 +32,33 @@ SEARCH_PARAMETERS = [
         OpenApiParameter.QUERY,
         description=(
             "Free-text query matched against the service title, request title, "
-            "request description, city and state."
+            "request description, city and state. `q` is accepted as an alias."
         ),
     ),
     OpenApiParameter(
-        "filter",
+        "q",
         OpenApiTypes.STR,
         OpenApiParameter.QUERY,
-        enum=list(FILTER_MODES),
+        description="Alias for `search`.",
+    ),
+    OpenApiParameter(
+        "only_matching",
+        OpenApiTypes.BOOL,
+        OpenApiParameter.QUERY,
         description=(
-            "Search mode: `none` (all eligible requests), `profile` (provider "
-            "specialties and service areas) or `custom` (explicit filters)."
+            "When true, restrict results to the provider's specialties and "
+            "service areas. Requires a provider-admin context and is combined "
+            "with any explicit filters."
+        ),
+    ),
+    OpenApiParameter(
+        "provider",
+        OpenApiTypes.INT,
+        OpenApiParameter.QUERY,
+        description=(
+            "Provider id used as the context for `only_matching` and own-request "
+            "exclusion. Defaults to all providers managed by the user. "
+            "`provider_id` is accepted as an alias."
         ),
     ),
     OpenApiParameter(
@@ -49,9 +67,15 @@ SEARCH_PARAMETERS = [
         OpenApiParameter.QUERY,
         many=True,
         description=(
-            "Service ids for custom filtering. Repeat the parameter or use a "
+            "Service ids to filter by. Repeat the parameter or use a "
             "comma-separated list."
         ),
+    ),
+    OpenApiParameter(
+        "service",
+        OpenApiTypes.STR,
+        OpenApiParameter.QUERY,
+        description="Single service id or exact service name.",
     ),
     OpenApiParameter(
         "cities",
@@ -59,9 +83,15 @@ SEARCH_PARAMETERS = [
         OpenApiParameter.QUERY,
         many=True,
         description=(
-            "City filters for custom filtering. Repeat the parameter or use a "
-            "comma-separated list."
+            "City filters. Repeat the parameter or use a comma-separated list. "
+            "Matched case-insensitively."
         ),
+    ),
+    OpenApiParameter(
+        "city",
+        OpenApiTypes.STR,
+        OpenApiParameter.QUERY,
+        description="Single city filter.",
     ),
     OpenApiParameter(
         "states",
@@ -69,10 +99,29 @@ SEARCH_PARAMETERS = [
         OpenApiParameter.QUERY,
         many=True,
         description=(
-            "State filters for custom filtering. Repeat the parameter or use a "
-            "comma-separated list."
+            "State filters. Repeat the parameter or use a comma-separated list."
         ),
     ),
+    OpenApiParameter(
+        "state",
+        OpenApiTypes.STR,
+        OpenApiParameter.QUERY,
+        description="Single state filter.",
+    ),
+    OpenApiParameter(
+        "category",
+        OpenApiTypes.STR,
+        OpenApiParameter.QUERY,
+        description="Service category slug.",
+    ),
+    OpenApiParameter(
+        "neighborhood",
+        OpenApiTypes.STR,
+        OpenApiParameter.QUERY,
+        description="Case-insensitive partial match.",
+    ),
+    OpenApiParameter("min_budget", OpenApiTypes.DECIMAL, OpenApiParameter.QUERY),
+    OpenApiParameter("max_budget", OpenApiTypes.DECIMAL, OpenApiParameter.QUERY),
     OpenApiParameter("page", OpenApiTypes.INT, OpenApiParameter.QUERY),
     OpenApiParameter("page_size", OpenApiTypes.INT, OpenApiParameter.QUERY),
 ]
@@ -133,6 +182,33 @@ def _positive_int(value, name, default):
     return number
 
 
+def _boolean(value, name, default=False):
+    """Validate a boolean query parameter."""
+
+    if value in (None, ""):
+        return default
+    normalized = str(value).strip().lower()
+    if normalized in ("1", "true", "yes", "on"):
+        return True
+    if normalized in ("0", "false", "no", "off"):
+        return False
+    raise ValidationError({name: "must be a boolean."})
+
+
+def _decimal(value, name):
+    """Validate an optional decimal query parameter."""
+
+    if value in (None, ""):
+        return None
+    try:
+        number = Decimal(str(value).strip())
+    except (InvalidOperation, TypeError, ValueError):
+        raise ValidationError({name: "must be a number."})
+    if not number.is_finite():
+        raise ValidationError({name: "must be a number."})
+    return number
+
+
 def _service_ids(request):
     """Parse and validate the optional `services` filter."""
 
@@ -164,8 +240,13 @@ def _service_ids(request):
     return ids
 
 
-def _providers_for_request(request):
-    """Resolve the authenticated user's provider context."""
+def _providers_for_request(request, required=False):
+    """Resolve the authenticated user's provider context.
+
+    When ``required`` is true (``only_matching=true``) a provider-admin context
+    is mandatory. Otherwise the endpoint is open to any authenticated user and
+    returns an empty list when the user manages no providers.
+    """
 
     admins = ProviderAdmin.objects.filter(user=request.user).select_related(
         "provider"
@@ -186,8 +267,10 @@ def _providers_for_request(request):
         return [admin.provider]
 
     providers = [admin.provider for admin in admins]
-    if not providers:
-        raise PermissionDenied("provider context is required to search requests.")
+    if required and not providers:
+        raise PermissionDenied(
+            "provider context is required for only_matching."
+        )
     return providers
 
 
@@ -264,40 +347,66 @@ def _profile_filter(providers):
 def _base_queryset(providers):
     """Eligible requests, excluding requests owned by the provider's users."""
 
-    own_user_ids = ProviderAdmin.objects.filter(
-        provider__in=providers
-    ).values_list("user_id", flat=True)
-
-    return (
+    queryset = (
         ServiceRequest.objects.select_related("service", "client")
         .filter(
             status=ServiceRequest.Status.OPEN,
             expires_at__gt=timezone.now(),
         )
         .exclude(bids__status=Bid.Status.ACCEPTED)
-        .exclude(client_id__in=own_user_ids)
         .order_by("-created_at", "-id")
     )
+    if providers:
+        own_user_ids = ProviderAdmin.objects.filter(
+            provider__in=providers
+        ).values_list("user_id", flat=True)
+        queryset = queryset.exclude(client_id__in=own_user_ids)
+    return queryset
 
 
-def search_service_requests(request, require_provider=True):
-    """Shared implementation for the provider service request search endpoints."""
+def _collect_locations(request):
+    """Merge repeatable and single-value city/state filters."""
 
-    providers = _providers_for_request(request) if require_provider else []
+    cities = _query_list(request, "cities")
+    city = (request.query_params.get("city") or "").strip()
+    if city and city.lower() not in {item.lower() for item in cities}:
+        cities.append(city)
+
+    states = [state.upper() for state in _query_list(request, "states")]
+    state = (request.query_params.get("state") or "").strip().upper()
+    if state and state not in states:
+        states.append(state)
+    return cities, states
+
+
+def search_service_requests(request):
+    """Shared implementation for the marketplace request search endpoint."""
 
     expire_overdue_requests()
 
-    filter_mode = (request.query_params.get("filter") or FILTER_NONE).strip().lower()
-    if filter_mode not in FILTER_MODES:
-        raise ValidationError(
-            {"filter": f"must be one of: {', '.join(FILTER_MODES)}."}
-        )
+    only_matching = _boolean(
+        request.query_params.get("only_matching"), "only_matching"
+    )
+    providers = _providers_for_request(request, required=only_matching)
 
-    # Validate custom service ids whenever they are supplied, even if the
-    # selected mode ignores them for result filtering.
+    # Validate filters even when only_matching narrows results further.
     service_ids = _service_ids(request)
-    cities = _query_list(request, "cities")
-    states = [state.upper() for state in _query_list(request, "states")]
+    service_param = (request.query_params.get("service") or "").strip()
+    service_name = ""
+    service_id_param = None
+    if service_param:
+        if service_param.isdigit():
+            service_id_param = int(service_param)
+        else:
+            service_name = service_param
+
+    cities, states = _collect_locations(request)
+    category = request.query_params.get("category") or request.query_params.get(
+        "service_category"
+    )
+    neighborhood = (request.query_params.get("neighborhood") or "").strip()
+    min_budget = _decimal(request.query_params.get("min_budget"), "min_budget")
+    max_budget = _decimal(request.query_params.get("max_budget"), "max_budget")
 
     _positive_int(request.query_params.get("page"), "page", 1)
     page_size = _positive_int(
@@ -306,19 +415,36 @@ def search_service_requests(request, require_provider=True):
 
     queryset = _base_queryset(providers)
 
-    if filter_mode == FILTER_PROFILE:
+    if only_matching:
         profile_predicate = _profile_filter(providers)
         if not profile_predicate:
             queryset = queryset.none()
         else:
             queryset = queryset.filter(profile_predicate)
-    elif filter_mode == FILTER_CUSTOM:
-        if service_ids:
-            queryset = queryset.filter(service_id__in=service_ids)
-        location_predicate = _location_filter(cities, states)
-        if location_predicate:
-            queryset = queryset.filter(location_predicate)
-    # FILTER_NONE deliberately ignores profile attributes and custom filters.
+
+    if service_ids:
+        queryset = queryset.filter(service_id__in=service_ids)
+    if service_id_param is not None:
+        queryset = queryset.filter(service_id=service_id_param)
+    if service_name:
+        queryset = queryset.filter(service__name__iexact=service_name)
+    if category:
+        queryset = queryset.filter(service__category=category)
+    if neighborhood:
+        queryset = queryset.filter(neighborhood__icontains=neighborhood)
+
+    location_predicate = _location_filter(cities, states)
+    if location_predicate:
+        queryset = queryset.filter(location_predicate)
+
+    if max_budget is not None:
+        queryset = queryset.filter(
+            Q(budget_min__isnull=True) | Q(budget_min__lte=max_budget)
+        )
+    if min_budget is not None:
+        queryset = queryset.filter(
+            Q(budget_max__isnull=True) | Q(budget_max__gte=min_budget)
+        )
 
     search = (
         request.query_params.get("search")
@@ -337,21 +463,3 @@ def search_service_requests(request, require_provider=True):
 
     serializer = ServiceRequestSearchSerializer(page_items, many=True)
     return paginator.get_paginated_response(serializer.data)
-
-
-@extend_schema(
-    tags=["Marketplace"],
-    summary="Search eligible service requests as a provider",
-    description=(
-        "Searches open, non-expired service requests that are still accepting "
-        "bids. Requests published by the provider's own users are excluded and "
-        "exact addresses are never returned. Supports `none`, `profile` and "
-        "`custom` filtering modes."
-    ),
-    parameters=SEARCH_PARAMETERS,
-    responses={200: ServiceRequestSearchSerializer(many=True)},
-)
-@api_view(["GET"])
-@permission_classes([IsAuthenticated])
-def service_request_search(request):
-    return search_service_requests(request)
