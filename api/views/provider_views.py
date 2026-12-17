@@ -2,7 +2,6 @@
 
 from django.db import transaction
 from django.db.models.deletion import ProtectedError
-from django.http import JsonResponse
 from django.shortcuts import get_object_or_404
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema
@@ -682,6 +681,3 @@ class ProviderAdminsView(APIView):
         admin.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
 
-
-def provider_reviews(request, id):
-    return JsonResponse([], safe=False)

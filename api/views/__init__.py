@@ -22,9 +22,15 @@ from .provider_views import (
     ProviderListCreateView,
     ProviderServiceAreasView,
     ProviderSpecialtiesView,
-    provider_reviews,
     provider_service_areas,
     provider_specialties,
+)
+from .review_views import (
+    provider_reviews,
+    review_detail,
+    review_history,
+    service_request_review,
+    service_request_review_history,
 )
 from .service_request_views import (
     service_request_bids,
@@ -53,7 +59,6 @@ from .stub_views import (
     quote_accept,
     quote_reject,
     service_request_messages,
-    service_request_review,
     warranty_claim_detail,
     warranty_claim_respond,
     warranty_claim_resolve,
@@ -101,6 +106,8 @@ __all__ = [
     "quote_reject",
     "refresh",
     "register",
+    "review_detail",
+    "review_history",
     "service_detail",
     "service_request_bids",
     "service_request_cancel",
@@ -108,6 +115,7 @@ __all__ = [
     "service_request_history",
     "service_request_messages",
     "service_request_review",
+    "service_request_review_history",
     "service_requests",
     "services",
     "warranty_claim_detail",

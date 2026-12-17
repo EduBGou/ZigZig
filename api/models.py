@@ -12,9 +12,9 @@ from datetime import timedelta
 from django.conf import settings
 from django.contrib.auth.models import AbstractBaseUser, BaseUserManager, PermissionsMixin
 from django.contrib.auth.validators import UnicodeUsernameValidator
-from django.core.validators import MaxValueValidator, MinValueValidator
+from django.core.validators import MaxLengthValidator, MaxValueValidator, MinValueValidator
 from django.db import models
-from django.db.models import F, Q
+from django.db.models import Avg, F, Q
 from django.utils import timezone
 
 
@@ -126,6 +126,15 @@ class Provider(models.Model):
 
     def __str__(self):
         return self.name
+
+    @property
+    def review_count(self):
+        return self.reviews.count()
+
+    @property
+    def average_rating(self):
+        average = self.reviews.aggregate(average=Avg("rating"))["average"]
+        return round(average, 2) if average is not None else None
 
 
 class ProviderAdmin(models.Model):
@@ -617,8 +626,98 @@ class Review(models.Model):
     service_request = models.OneToOneField(ServiceRequest, on_delete=models.CASCADE, related_name="review")
     provider = models.ForeignKey(Provider, on_delete=models.CASCADE, related_name="reviews")
     rating = models.PositiveSmallIntegerField(validators=[MinValueValidator(1), MaxValueValidator(5)])
-    comment = models.TextField(blank=True)
+    comment = models.TextField(blank=True, validators=[MaxLengthValidator(2000)])
+    is_edited = models.BooleanField(default=False)
+    updated_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         ordering = ["-created_at"]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(rating__gte=1, rating__lte=5),
+                name="review_rating_between_1_and_5",
+            ),
+        ]
+
+    def __str__(self):
+        return f"Review {self.pk} ({self.rating}/5)"
+
+    @property
+    def edited(self):
+        return self.is_edited
+
+    @property
+    def modified(self):
+        return self.is_edited
+
+    @property
+    def is_modified(self):
+        return self.is_edited
+
+    @property
+    def edited_at(self):
+        return self.updated_at
+
+    @property
+    def last_edited_at(self):
+        return self.updated_at
+
+    @property
+    def modified_at(self):
+        return self.updated_at
+
+    @property
+    def review_history(self):
+        return self.history.all()
+
+
+class ReviewHistory(models.Model):
+    """Audit trail of review creation, edits and deletions."""
+
+    class Action(models.TextChoices):
+        CREATED = "created", "Created"
+        UPDATED = "updated", "Updated"
+        DELETED = "deleted", "Deleted"
+
+    review = models.ForeignKey(
+        Review,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="history",
+    )
+    service_request = models.ForeignKey(
+        ServiceRequest, on_delete=models.CASCADE, related_name="review_history"
+    )
+    provider = models.ForeignKey(Provider, on_delete=models.CASCADE, related_name="review_history")
+    client = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="review_history",
+    )
+    action = models.CharField(max_length=20, choices=Action.choices, default=Action.CREATED)
+    rating = models.PositiveSmallIntegerField()
+    comment = models.TextField(blank=True)
+    previous_rating = models.PositiveSmallIntegerField(null=True, blank=True)
+    previous_comment = models.TextField(blank=True)
+    changed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="+",
+    )
+    changed_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-changed_at"]
+        verbose_name_plural = "review history"
+
+    def __str__(self):
+        return f"{self.action} review {self.review_id or 'deleted'}"
+
+
+ReviewHistoryEntry = ReviewHistory

@@ -83,10 +83,6 @@ def booking_mark_complete(request, id):
     return _not_implemented(request)
 
 
-def service_request_review(request, id):
-    return _not_implemented(request)
-
-
 def notifications(request):
     return _not_implemented(request)
 
