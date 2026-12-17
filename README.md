@@ -99,7 +99,7 @@ ZigZig/
 │   │   └── service_requests.py  # Expiration logic used by views and commands
 │   ├── management/commands/
 │   │   └── close_expired_requests.py  # Closes overdue requests
-│   ├── tests.py             # API tests
+│   ├── tests/               # Domain-grouped API tests
 │   ├── admin.py
 │   └── migrations/          # 0001_initial, 0002_service_request_management
 ├── docker-compose.yml       # PostgreSQL 16 service

@@ -4,15 +4,13 @@ from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
 
-from .models import (
-    Bid,
+from ..models import (
     Booking,
-    Provider,
     Review,
     ReviewHistory,
     ServiceRequest,
 )
-from .tests import ServiceRequestTestBase
+from .common import ServiceRequestTestBase
 
 
 class ReviewTestBase(ServiceRequestTestBase):

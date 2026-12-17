@@ -27,7 +27,7 @@ Refer to `CONTEXT.md` for product requirements, domain definitions and business 
 |---|---|
 | `Backend/` | Django configuration, settings and root URL routing. |
 | `api/` | Domain models, serializers, views, permissions and API routes. |
-| `api/views/` | Domain view modules: auth, catalog, providers, marketplace, service requests, bids and placeholders. |
+| `api/views/` | Domain view modules: auth, catalog, providers, marketplace, service requests, bids, reviews and placeholders. |
 | `api/services/` | Service-layer domain operations shared by views and management commands. |
 | PostgreSQL | Primary relational database. |
 | Django REST Framework | API development, serialization and permissions. |
@@ -133,7 +133,7 @@ These documentation endpoints currently allow anonymous access; restrict them in
 
 Requests auto-close on expiration when accessed or via `manage.py close_expired_requests`. Bid acceptance is transactional, rejects stale unreviewed bids, awards the request and creates a booking. Unimplemented endpoints return `501 Not Implemented`.
 
-Automated tests cover authentication, provider profiles, provider specialties and service areas, service requests, marketplace privacy, bid lifecycle and OpenAPI documentation (92 tests).
+Automated tests live in `api/tests/`, grouped by domain entity with shared fixtures in `api/tests/common.py`. They cover authentication, provider profiles, provider specialties and service areas, service requests, marketplace privacy, bids, reviews and OpenAPI documentation.
 
 ## 7. Development Workflow
 
