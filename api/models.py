@@ -359,6 +359,7 @@ class Bid(models.Model):
     proposed_start = models.DateTimeField()
     proposed_end = models.DateTimeField()
     conditions = models.TextField(blank=True)
+    warranty_days = models.PositiveIntegerField(null=True, blank=True)
     warranty_terms = models.TextField(blank=True)  # explicit "no warranty" statement when applicable (BR24)
     message = models.TextField(blank=True)
 
@@ -408,6 +409,15 @@ class Bid(models.Model):
     def request_revision(self):
         return self.request_version
 
+    @property
+    def warranty_expires_at(self):
+        # Warranty only starts when the Client confirms completion of a booking.
+        return None
+
+    @property
+    def has_active_warranty(self):
+        return bool(self.warranty_days and self.warranty_days > 0)
+
 
 class Quote(models.Model):
     """Final price, scope and duration registered after a technical visit (Budget bids only)."""
@@ -424,6 +434,7 @@ class Quote(models.Model):
     description = models.TextField()
     price = models.DecimalField(max_digits=10, decimal_places=2)
     duration = models.DurationField(null=True, blank=True)
+    warranty_days = models.PositiveIntegerField(null=True, blank=True)
     warranty_terms = models.TextField(blank=True)
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.DRAFT)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -437,6 +448,15 @@ class Quote(models.Model):
 
     def __str__(self):
         return f"Quote {self.pk} for bid {self.bid_id} (v{self.version})"
+
+    @property
+    def warranty_expires_at(self):
+        # Warranty only starts when the Client confirms completion of a booking.
+        return None
+
+    @property
+    def has_active_warranty(self):
+        return bool(self.warranty_days and self.warranty_days > 0)
 
 
 class QuoteItem(models.Model):
@@ -544,7 +564,9 @@ class Booking(models.Model):
     start_datetime = models.DateTimeField()
     end_datetime = models.DateTimeField()
     status = models.CharField(max_length=40, choices=Status.choices, default=Status.SCHEDULED, db_index=True)
+    warranty_days = models.PositiveIntegerField(null=True, blank=True)
     warranty_terms = models.TextField(blank=True)  # copied from the accepted bid or quote (BR24)
+    warranty_expires_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -556,6 +578,14 @@ class Booking(models.Model):
 
     def __str__(self):
         return f"Booking {self.pk} ({self.kind})"
+
+    @property
+    def has_active_warranty(self):
+        return (
+            bool(self.warranty_days and self.warranty_days > 0)
+            and self.warranty_expires_at is not None
+            and self.warranty_expires_at > timezone.now()
+        )
 
 
 class Payment(models.Model):
