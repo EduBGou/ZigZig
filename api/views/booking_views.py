@@ -90,7 +90,7 @@ def booking_detail(request, id):
 def booking_cancel(request, id):
     with transaction.atomic():
         booking = get_object_or_404(
-            _booking_queryset().select_for_update(), pk=id
+            _booking_queryset().select_for_update(of=("self",)), pk=id
         )
         if booking.service_request.client_id != request.user.id:
             raise PermissionDenied("only the booking's client can cancel it.")
@@ -124,7 +124,7 @@ def booking_cancel(request, id):
 def booking_mark_complete(request, id):
     with transaction.atomic():
         booking = get_object_or_404(
-            _booking_queryset().select_for_update(), pk=id
+            _booking_queryset().select_for_update(of=("self",)), pk=id
         )
         if not _is_provider_admin(request.user, booking.bid.provider):
             raise PermissionDenied(
@@ -160,7 +160,7 @@ def booking_mark_complete(request, id):
 def booking_confirm_completion(request, id):
     with transaction.atomic():
         booking = get_object_or_404(
-            _booking_queryset().select_for_update(), pk=id
+            _booking_queryset().select_for_update(of=("self",)), pk=id
         )
         if booking.service_request.client_id != request.user.id:
             raise PermissionDenied(
@@ -202,7 +202,7 @@ def booking_confirm_completion(request, id):
 def booking_report_issue(request, id):
     with transaction.atomic():
         booking = get_object_or_404(
-            _booking_queryset().select_for_update(), pk=id
+            _booking_queryset().select_for_update(of=("self",)), pk=id
         )
         if booking.service_request.client_id != request.user.id:
             raise PermissionDenied("only the booking's client can report an issue.")
