@@ -78,11 +78,11 @@ The database is organized into the following groups:
 | Domain | Main models |
 |---|---|
 | Users and providers | `User`, `Provider`, `ProviderAdmin` |
-| Provider configuration | `ProviderSpecialty`, `ProviderServiceArea`, `NotificationPreference` |
+| Provider configuration | `ProviderSpecialty`, `ProviderServiceArea`, `MatchAlertPreference` |
 | Service catalog | `Service` |
 | Requests | `ServiceRequest`, `RequestTimeWindow`, `RequestAttachment`, `RequestStatusHistory` |
 | Marketplace | `RequestMatch`, `Bid`, `Quote`, `QuoteItem`, `Message` |
-| Notifications | `Notification` |
+| Notifications | `Notification`, `NotificationDelivery`, `Device`, `NotificationPreference` |
 | Agreements | `Booking` |
 | Financial operations | `Payment` |
 | Service assurance | `WarrantyClaim`, `WarrantyClaimAttachment`, `Review` |
@@ -125,13 +125,15 @@ These documentation endpoints currently allow anonymous access; restrict them in
 | Bids (submit, revise, review, withdraw, accept, reject) | Implemented |
 | OpenAPI schema, Swagger UI and ReDoc | Implemented |
 | Provider specialties and service areas | Implemented |
-| Notification preferences | Pending |
-| Matching and notifications | Pending |
+| Notification preferences | Implemented |
+| Matching and notifications | Implemented (in-app inbox, FCM delivery queue, daily/weekly summaries) |
 | Quotes and messaging | Pending |
 | Bookings and payments | Pending |
 | Warranty claims and reviews | Pending |
 
 Requests auto-close on expiration when accessed or via `manage.py close_expired_requests`. Bid acceptance is transactional, rejects stale unreviewed bids, awards the request and creates a booking. Unimplemented endpoints return `501 Not Implemented`.
+
+Notification events create an in-app `Notification` and a queued `NotificationDelivery` in the same database transaction; HTTP requests never call FCM. Run `python manage.py process_notifications` (scheduled) to claim pending deliveries, send push messages and retry transient failures with backoff. Run `python manage.py send_match_summaries` for daily/weekly match digests. FCM credentials are read from `FCM_CREDENTIALS_FILE` (or standard Google application credentials) when processing deliveries.
 
 Automated tests live in `api/tests/`, grouped by domain entity with shared fixtures in `api/tests/common.py`. They cover authentication, provider profiles, provider specialties and service areas, service requests, marketplace privacy, bids, reviews and OpenAPI documentation.
 

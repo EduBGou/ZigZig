@@ -18,11 +18,13 @@ from .. import serializers
 from ..models import (
     Bid,
     Booking,
+    Notification,
     ProviderAdmin,
     Quote,
     QuoteItem,
     ServiceRequest,
 )
+from ..services.notifications import notify, notify_provider_admins
 from ..services.service_requests import close_if_expired
 from .helpers import (
     _is_provider_admin,
@@ -114,6 +116,18 @@ def _create_bid_for_request(request, service_request_id):
             status=Bid.Status.SUBMITTED,
             requires_review=False,
             **validated,
+        )
+        notify(
+            service_request.client,
+            Notification.Type.BID_RECEIVED,
+            data={
+                "service_request_id": service_request.id,
+                "bid_id": bid.id,
+                "provider_id": provider.id,
+            },
+            dedup_key=f"bid_received:{bid.id}",
+            title="New bid received",
+            body=f"{provider.name} submitted a bid for {service_request.title}.",
         )
 
     return _bid_response(bid, status_code=status.HTTP_201_CREATED)
@@ -334,6 +348,21 @@ def _revise_bid(request, bid):
             requires_review=False,
             **validated,
         )
+        notify(
+            service_request.client,
+            Notification.Type.BID_RECEIVED,
+            data={
+                "service_request_id": service_request.id,
+                "bid_id": new_bid.id,
+                "provider_id": locked_bid.provider_id,
+            },
+            dedup_key=f"bid_received:{new_bid.id}",
+            title="Revised bid received",
+            body=(
+                f"{locked_bid.provider.name} revised its bid for "
+                f"{service_request.title}."
+            ),
+        )
 
     return _bid_response(new_bid, status_code=status.HTTP_201_CREATED)
 
@@ -516,6 +545,13 @@ def bid_accept(request, id):
         bid.reviewed_at = timezone.now()
         bid.save(update_fields=["status", "requires_review", "reviewed_at"])
 
+        rejected_bids = list(
+            service_request.bids.filter(
+                status__in=[Bid.Status.SUBMITTED, Bid.Status.REQUIRES_REVIEW]
+            )
+            .exclude(pk=bid.pk)
+            .values_list("id", "provider_id")
+        )
         service_request.bids.filter(
             status__in=[Bid.Status.SUBMITTED, Bid.Status.REQUIRES_REVIEW]
         ).exclude(pk=bid.pk).update(status=Bid.Status.REJECTED)
@@ -549,6 +585,33 @@ def bid_accept(request, id):
                 "warranty_terms": bid.warranty_terms,
             },
         )
+        notify_provider_admins(
+            bid.provider,
+            Notification.Type.BID_ACCEPTED,
+            data={
+                "service_request_id": service_request.id,
+                "bid_id": bid.id,
+                "provider_id": bid.provider_id,
+            },
+            dedup_key=f"bid_accepted:{bid.id}",
+            title="Bid accepted",
+            body=f"Your bid for {service_request.title} was accepted.",
+        )
+        for rejected_bid_id, rejected_provider_id in rejected_bids:
+            notify_provider_admins(
+                rejected_provider_id,
+                Notification.Type.BID_REJECTED,
+                data={
+                    "service_request_id": service_request.id,
+                    "bid_id": rejected_bid_id,
+                    "provider_id": rejected_provider_id,
+                },
+                dedup_key=f"bid_rejected:{rejected_bid_id}",
+                title="Bid rejected",
+                body=(
+                    f"Your bid for {service_request.title} was not selected."
+                ),
+            )
 
     return _bid_response(bid)
 
@@ -586,6 +649,20 @@ def bid_reject(request, id):
         bid.status = Bid.Status.REJECTED
         bid.requires_review = False
         bid.save(update_fields=["status", "requires_review"])
+        notify_provider_admins(
+            bid.provider_id,
+            Notification.Type.BID_REJECTED,
+            data={
+                "service_request_id": bid.service_request_id,
+                "bid_id": bid.id,
+                "provider_id": bid.provider_id,
+            },
+            dedup_key=f"bid_rejected:{bid.id}",
+            title="Bid rejected",
+            body=(
+                f"Your bid for {bid.service_request.title} was not selected."
+            ),
+        )
 
     return _bid_response(bid)
 
@@ -739,9 +816,43 @@ def quote_accept(request, id):
             bid.requires_review = False
             bid.reviewed_at = timezone.now()
             bid.save(update_fields=["status", "requires_review", "reviewed_at"])
+            rejected_bids = list(
+                service_request.bids.filter(
+                    status__in=[Bid.Status.SUBMITTED, Bid.Status.REQUIRES_REVIEW]
+                )
+                .exclude(pk=bid.pk)
+                .values_list("id", "provider_id")
+            )
             service_request.bids.filter(
                 status__in=[Bid.Status.SUBMITTED, Bid.Status.REQUIRES_REVIEW]
             ).exclude(pk=bid.pk).update(status=Bid.Status.REJECTED)
+            notify_provider_admins(
+                bid.provider,
+                Notification.Type.BID_ACCEPTED,
+                data={
+                    "service_request_id": service_request.id,
+                    "bid_id": bid.id,
+                    "provider_id": bid.provider_id,
+                },
+                dedup_key=f"bid_accepted:{bid.id}",
+                title="Bid accepted",
+                body=f"Your bid for {service_request.title} was accepted.",
+            )
+            for rejected_bid_id, rejected_provider_id in rejected_bids:
+                notify_provider_admins(
+                    rejected_provider_id,
+                    Notification.Type.BID_REJECTED,
+                    data={
+                        "service_request_id": service_request.id,
+                        "bid_id": rejected_bid_id,
+                        "provider_id": rejected_provider_id,
+                    },
+                    dedup_key=f"bid_rejected:{rejected_bid_id}",
+                    title="Bid rejected",
+                    body=(
+                        f"Your bid for {service_request.title} was not selected."
+                    ),
+                )
         if service_request.status == ServiceRequest.Status.OPEN:
             previous = service_request.status
             service_request.status = ServiceRequest.Status.AWARDED

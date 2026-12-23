@@ -254,8 +254,8 @@ class WarrantyClaimTests(WarrantyTestBase):
         self.assertEqual(claim.attachments.count(), 1)
         self.assertTrue(
             Notification.objects.filter(
-                recipient_user=self.provider_admin,
-                type=Notification.Type.WARRANTY_CLAIM,
+                recipient=self.provider_admin,
+                type=Notification.Type.WARRANTY_CLAIM_OPENED,
             ).exists()
         )
 
@@ -275,8 +275,8 @@ class WarrantyClaimTests(WarrantyTestBase):
         self.assertEqual(respond.data["provider_response"], "We will inspect it.")
         self.assertTrue(
             Notification.objects.filter(
-                recipient_user=self.client_user,
-                type=Notification.Type.WARRANTY_CLAIM,
+                recipient=self.client_user,
+                type=Notification.Type.WARRANTY_CLAIM_RESPONDED,
             ).exists()
         )
 

@@ -12,6 +12,7 @@ from rest_framework.response import Response
 
 from .. import serializers
 from ..models import ServiceRequest
+from ..services.matching import match_service_request
 from ..services.service_requests import close_if_expired, expire_overdue_requests
 from .bid_views import _create_bid_for_request
 from .helpers import (
@@ -81,6 +82,8 @@ def service_requests(request):
                 user=request.user,
             )
             close_if_expired(service_request, changed_by=request.user)
+            if service_request.status == ServiceRequest.Status.OPEN:
+                match_service_request(service_request)
 
         service_request = _request_queryset().get(pk=service_request.pk)
         return _request_response(

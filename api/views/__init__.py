@@ -27,6 +27,17 @@ from .booking_views import (
 )
 from .catalog_views import categories, service_detail, services
 from .marketplace_views import marketplace_request_detail, marketplace_requests
+from .notification_views import (
+    device_detail,
+    devices,
+    notification_read,
+    notifications,
+    notifications_read_all,
+    notifications_unread_count,
+    provider_match_alert_preferences,
+    provider_notification_preferences,
+    user_notification_preferences,
+)
 from .provider_views import (
     ProviderAdminsView,
     ProviderDetailView,
@@ -54,11 +65,7 @@ from .stub_views import (
     booking_payments,
     match_dismiss,
     matches,
-    notification_read,
-    notifications,
-    notifications_read_all,
     payment_detail,
-    provider_notification_preferences,
     service_request_messages,
 )
 from .warranty_views import (
@@ -91,6 +98,8 @@ __all__ = [
     "booking_warranty_claims",
     "bookings",
     "categories",
+    "device_detail",
+    "devices",
     "login",
     "logout",
     "match_dismiss",
@@ -101,7 +110,9 @@ __all__ = [
     "notification_read",
     "notifications",
     "notifications_read_all",
+    "notifications_unread_count",
     "payment_detail",
+    "provider_match_alert_preferences",
     "provider_notification_preferences",
     "provider_reviews",
     "provider_service_areas",
@@ -122,6 +133,7 @@ __all__ = [
     "service_request_review_history",
     "service_requests",
     "services",
+    "user_notification_preferences",
     "warranty_claim_detail",
     "warranty_claim_respond",
     "warranty_claim_resolve",

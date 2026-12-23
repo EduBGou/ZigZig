@@ -5,6 +5,11 @@ from rest_framework import serializers
 from .models import (
     Bid,
     Booking,
+    Device,
+    MatchAlertPreference,
+    Notification,
+    NotificationDelivery,
+    NotificationPreference,
     Provider,
     ProviderAdmin,
     ProviderServiceArea,
@@ -865,3 +870,117 @@ class WarrantyClaimResolveSerializer(serializers.Serializer):
     )
     resolved = serializers.BooleanField(required=False)
     rejected = serializers.BooleanField(required=False)
+
+
+class DeviceSerializer(serializers.ModelSerializer):
+    """A user's push-notification device."""
+
+    class Meta:
+        model = Device
+        fields = [
+            "id",
+            "registration_id",
+            "id_type",
+            "platform",
+            "last_seen_at",
+        ]
+        read_only_fields = ["id", "last_seen_at"]
+        extra_kwargs = {
+            "registration_id": {
+                "required": True,
+                "allow_blank": False,
+                "validators": [],
+            },
+            "platform": {"required": True},
+        }
+
+
+class NotificationSerializer(serializers.ModelSerializer):
+    is_read = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Notification
+        fields = [
+            "id",
+            "recipient",
+            "type",
+            "title",
+            "body",
+            "data",
+            "dedup_key",
+            "read_at",
+            "is_read",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+    @extend_schema_field(serializers.BooleanField())
+    def get_is_read(self, obj):
+        return obj.read_at is not None
+
+
+class NotificationDeliverySerializer(serializers.ModelSerializer):
+    class Meta:
+        model = NotificationDelivery
+        fields = [
+            "id",
+            "notification",
+            "channel",
+            "status",
+            "attempts",
+            "scheduled_for",
+            "sent_at",
+            "last_error",
+        ]
+        read_only_fields = fields
+
+
+def validate_timezone(value):
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+    timezone_name = str(value or "").strip()
+    if not timezone_name:
+        raise serializers.ValidationError("timezone must not be blank.")
+    try:
+        ZoneInfo(timezone_name)
+    except (ZoneInfoNotFoundError, ValueError):
+        raise serializers.ValidationError(f"invalid timezone: {timezone_name}.")
+    return timezone_name
+
+
+class NotificationPreferenceSerializer(serializers.ModelSerializer):
+    timezone = serializers.CharField(required=False)
+
+    class Meta:
+        model = NotificationPreference
+        fields = ["push_enabled", "timezone"]
+        read_only_fields = []
+
+    def validate_timezone(self, value):
+        return validate_timezone(value)
+
+
+class MatchAlertPreferenceSerializer(serializers.ModelSerializer):
+    keywords = serializers.ListField(
+        child=serializers.CharField(allow_blank=False),
+        required=False,
+    )
+
+    class Meta:
+        model = MatchAlertPreference
+        fields = [
+            "is_active",
+            "frequency",
+            "min_budget",
+            "keywords",
+        ]
+        read_only_fields = []
+
+
+class UnreadCountSerializer(serializers.Serializer):
+    unread_count = serializers.IntegerField(read_only=True)
+
+
+class NotificationReadAllResultSerializer(serializers.Serializer):
+    detail = serializers.CharField(read_only=True)
+    updated = serializers.IntegerField(read_only=True)
