@@ -19,6 +19,7 @@ from ..models import (
     WarrantyClaim,
     WarrantyClaimAttachment,
 )
+from ..services.notifications import notify
 from .helpers import _attachment_files, _is_provider_admin
 
 
@@ -47,33 +48,51 @@ def _serialize_claim(claim, request=None, status_code=status.HTTP_200_OK):
     )
 
 
-def _notify_warranty_claim(claim, actor, title, message):
-    """Notify the other party about a warranty claim event."""
+def _notify_warranty_claim(
+    claim,
+    actor,
+    notification_type,
+    title,
+    message,
+    *,
+    notify_both=False,
+):
+    """Notify the other party (or both during resolution) about a claim event."""
 
     booking = claim.booking
     client_id = booking.service_request.client_id
     provider = booking.bid.provider
-    if actor.id == client_id:
-        recipient_ids = list(
-            ProviderAdmin.objects.filter(provider=provider)
-            .values_list("user_id", flat=True)
-            .distinct()
-        )
+    provider_admin_ids = list(
+        ProviderAdmin.objects.filter(provider=provider)
+        .values_list("user_id", flat=True)
+        .distinct()
+    )
+    if notify_both:
+        recipient_ids = [client_id, *provider_admin_ids]
+    elif actor.id == client_id:
+        recipient_ids = provider_admin_ids
     else:
         recipient_ids = [client_id]
 
-    Notification.objects.bulk_create(
-        [
-            Notification(
-                recipient_user_id=recipient_id,
-                title=title,
-                message=message,
-                type=Notification.Type.WARRANTY_CLAIM,
-            )
-            for recipient_id in recipient_ids
-            if recipient_id
-        ]
-    )
+    seen = set()
+    for recipient_id in recipient_ids:
+        if not recipient_id or recipient_id in seen:
+            continue
+        seen.add(recipient_id)
+        notify(
+            recipient_id,
+            notification_type,
+            data={
+                "warranty_claim_id": claim.id,
+                "booking_id": booking.id,
+                "service_request_id": booking.service_request_id,
+                "provider_id": provider.id,
+                "status": claim.status,
+            },
+            dedup_key=f"warranty_claim:{notification_type}:{claim.id}:{recipient_id}",
+            title=title,
+            body=message,
+        )
 
 
 def _apply_claim_attachments(request, claim):
@@ -177,6 +196,7 @@ def booking_warranty_claims(request, id):
         _notify_warranty_claim(
             claim,
             request.user,
+            Notification.Type.WARRANTY_CLAIM_OPENED,
             "New warranty claim",
             f"A warranty claim was opened on booking {booking.id}.",
         )
@@ -256,6 +276,7 @@ def warranty_claim_respond(request, id):
         _notify_warranty_claim(
             claim,
             request.user,
+            Notification.Type.WARRANTY_CLAIM_RESPONDED,
             "Warranty claim updated",
             f"The provider responded to warranty claim {claim.id}.",
         )
@@ -321,11 +342,19 @@ def warranty_claim_resolve(request, id):
         claim.status = outcome
         claim.resolved_at = timezone.now()
         claim.save(update_fields=["resolution", "status", "resolved_at"])
+        if outcome == WarrantyClaim.Status.REJECTED:
+            notification_type = Notification.Type.WARRANTY_CLAIM_REJECTED
+            title = "Warranty claim rejected"
+        else:
+            notification_type = Notification.Type.WARRANTY_CLAIM_RESOLVED
+            title = "Warranty claim resolved"
         _notify_warranty_claim(
             claim,
             request.user,
-            "Warranty claim resolved",
+            notification_type,
+            title,
             f"Warranty claim {claim.id} was {outcome}.",
+            notify_both=True,
         )
 
     claim = _claim_queryset().get(pk=claim.pk)

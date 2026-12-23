@@ -14,7 +14,8 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from .. import serializers
-from ..models import Booking
+from ..models import Booking, Notification
+from ..services.notifications import notify, notify_provider_admins
 from .helpers import _is_provider_admin
 
 
@@ -137,6 +138,21 @@ def booking_mark_complete(request, id):
             )
         booking.status = Booking.Status.AWAITING_CLIENT_CONFIRMATION
         booking.save(update_fields=["status"])
+        notify(
+            booking.service_request.client,
+            Notification.Type.BOOKING_MARKED_COMPLETE,
+            data={
+                "booking_id": booking.id,
+                "service_request_id": booking.service_request_id,
+                "provider_id": booking.bid.provider_id,
+            },
+            dedup_key=f"booking_marked_complete:{booking.id}",
+            title="Booking marked complete",
+            body=(
+                f"{booking.bid.provider.name} marked booking {booking.id} "
+                "as complete. Please confirm completion."
+            ),
+        )
     return _booking_response(booking)
 
 
@@ -183,6 +199,21 @@ def booking_confirm_completion(request, id):
         if booking.warranty_days:
             booking.warranty_expires_at = now + timedelta(days=booking.warranty_days)
         booking.save(update_fields=["status", "warranty_expires_at"])
+        notify_provider_admins(
+            booking.bid.provider_id,
+            Notification.Type.BOOKING_COMPLETION_CONFIRMED,
+            data={
+                "booking_id": booking.id,
+                "service_request_id": booking.service_request_id,
+                "provider_id": booking.bid.provider_id,
+            },
+            dedup_key=f"booking_completion_confirmed:{booking.id}",
+            title="Booking completion confirmed",
+            body=(
+                f"The client confirmed completion of booking {booking.id} "
+                f"for {booking.service_request.title}."
+            ),
+        )
     return _booking_response(booking)
 
 

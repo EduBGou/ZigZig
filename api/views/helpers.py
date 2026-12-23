@@ -304,10 +304,39 @@ def _request_response(
 
 
 def _mark_bids_for_review(service_request):
-    return service_request.bids.filter(
+    active_bids = list(
+        service_request.bids.filter(
+            status__in=[Bid.Status.SUBMITTED, Bid.Status.REQUIRES_REVIEW]
+        ).values_list("id", "provider_id")
+    )
+    updated = service_request.bids.filter(
         status__in=[Bid.Status.SUBMITTED, Bid.Status.REQUIRES_REVIEW]
     ).update(
         status=Bid.Status.REQUIRES_REVIEW,
         requires_review=True,
         reviewed_at=None,
     )
+    if updated:
+        from ..models import Notification
+        from ..services.notifications import notify_provider_admins
+
+        for bid_id, provider_id in active_bids:
+            notify_provider_admins(
+                provider_id,
+                Notification.Type.BID_NEEDS_REVIEW,
+                data={
+                    "service_request_id": service_request.id,
+                    "bid_id": bid_id,
+                    "provider_id": provider_id,
+                    "version": service_request.version,
+                },
+                dedup_key=(
+                    f"bid_needs_review:{bid_id}:v{service_request.version}"
+                ),
+                title="Bid needs review",
+                body=(
+                    f"{service_request.title} was updated; review your bid "
+                    "before it can be accepted."
+                ),
+            )
+    return updated

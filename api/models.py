@@ -188,24 +188,44 @@ class ProviderServiceArea(models.Model):
 
 
 class NotificationPreference(models.Model):
+    """Per-user notification channel settings."""
+
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="notification_preference",
+    )
+    push_enabled = models.BooleanField(default=True)
+    timezone = models.CharField(max_length=64, default="UTC")
+
+    def __str__(self):
+        return f"Notification preferences for {self.user}"
+
+
+class MatchAlertPreference(models.Model):
     """Alert settings for match notifications (BR02, BR05)."""
 
     class Frequency(models.TextChoices):
         INSTANT = "instant", "Instant"
-        DAILY_DIGEST = "daily_digest", "Daily digest"
-        WEEKLY_DIGEST = "weekly_digest", "Weekly digest"
+        DAILY = "daily", "Daily digest"
+        WEEKLY = "weekly", "Weekly digest"
 
-    provider = models.OneToOneField(Provider, on_delete=models.CASCADE, related_name="notification_preference")
+    provider = models.OneToOneField(
+        Provider,
+        on_delete=models.CASCADE,
+        related_name="match_alert_preference",
+    )
     is_active = models.BooleanField(default=True)
-    frequency = models.CharField(max_length=20, choices=Frequency.choices, default=Frequency.INSTANT)
-    channel_in_app = models.BooleanField(default=True)
-    channel_email = models.BooleanField(default=True)
-    channel_push = models.BooleanField(default=False)
+    frequency = models.CharField(
+        max_length=20,
+        choices=Frequency.choices,
+        default=Frequency.INSTANT,
+    )
     min_budget = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
     keywords = models.JSONField(default=list, blank=True)  # list of strings
 
     def __str__(self):
-        return f"Alerts for {self.provider}"
+        return f"Match alerts for {self.provider}"
 
 
 # --------------------------------------------------------------------------- #
@@ -510,29 +530,113 @@ class RequestMatch(models.Model):
 
 
 class Notification(models.Model):
+    """In-app notification inbox entry."""
+
     class Type(models.TextChoices):
-        REQUEST_MATCH = "request_match", "Request match"
-        BID = "bid", "Bid"
-        QUOTE = "quote", "Quote"
-        BOOKING = "booking", "Booking"
-        PAYMENT = "payment", "Payment"
-        WARRANTY_CLAIM = "warranty_claim", "Warranty claim"
-        MESSAGE = "message", "Message"
-        REVIEW = "review", "Review"
+        REQUEST_MATCHED = "request_matched", "Request matched"
+        BID_RECEIVED = "bid_received", "Bid received"
+        BID_ACCEPTED = "bid_accepted", "Bid accepted"
+        BID_REJECTED = "bid_rejected", "Bid rejected"
+        BID_NEEDS_REVIEW = "bid_needs_review", "Bid needs review"
+        BOOKING_MARKED_COMPLETE = "booking_marked_complete", "Booking marked complete"
+        BOOKING_COMPLETION_CONFIRMED = "booking_completion_confirmed", "Booking completion confirmed"
+        WARRANTY_CLAIM_OPENED = "warranty_claim_opened", "Warranty claim opened"
+        WARRANTY_CLAIM_RESPONDED = "warranty_claim_responded", "Warranty claim responded"
+        WARRANTY_CLAIM_RESOLVED = "warranty_claim_resolved", "Warranty claim resolved"
+        WARRANTY_CLAIM_REJECTED = "warranty_claim_rejected", "Warranty claim rejected"
         SYSTEM = "system", "System"
 
-    recipient_user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="notifications")
+    recipient = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="notifications",
+    )
+    type = models.CharField(max_length=50, choices=Type.choices)
     title = models.CharField(max_length=200)
-    message = models.TextField()
-    type = models.CharField(max_length=20, choices=Type.choices)
+    body = models.TextField()
+    data = models.JSONField(default=dict, blank=True)
+    dedup_key = models.CharField(max_length=255)
     created_at = models.DateTimeField(auto_now_add=True)
     read_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         ordering = ["-created_at"]
-        indexes = [
-            models.Index(fields=["recipient_user", "read_at"], name="idx_notification_unread"),
+        constraints = [
+            models.UniqueConstraint(
+                fields=["recipient", "dedup_key"],
+                name="uniq_notification_recipient_dedup",
+            ),
         ]
+        indexes = [
+            models.Index(
+                fields=["recipient", "read_at"],
+                name="idx_notification_unread",
+            ),
+        ]
+
+
+class NotificationDelivery(models.Model):
+    """Queued external delivery for a notification."""
+
+    class Channel(models.TextChoices):
+        PUSH = "push", "Push"
+        EMAIL = "email", "Email"
+
+    class Status(models.TextChoices):
+        PENDING = "pending", "Pending"
+        CLAIMED = "claimed", "Claimed"
+        SENT = "sent", "Sent"
+        FAILED = "failed", "Failed"
+        IGNORED = "ignored", "Ignored"
+
+    notification = models.ForeignKey(
+        Notification,
+        on_delete=models.CASCADE,
+        related_name="deliveries",
+    )
+    channel = models.CharField(
+        max_length=20,
+        choices=Channel.choices,
+        default=Channel.PUSH,
+    )
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.PENDING,
+        db_index=True,
+    )
+    attempts = models.PositiveIntegerField(default=0)
+    scheduled_for = models.DateTimeField(default=timezone.now, db_index=True)
+    sent_at = models.DateTimeField(null=True, blank=True)
+    last_error = models.TextField(blank=True, default="")
+
+    class Meta:
+        ordering = ["scheduled_for", "id"]
+
+
+class Device(models.Model):
+    """A user's registered push-notification device."""
+
+    class IdType(models.TextChoices):
+        FID = "fid", "Firebase installation id"
+        TOKEN = "token", "Device token"
+
+    class Platform(models.TextChoices):
+        ANDROID = "android", "Android"
+        IOS = "ios", "iOS"
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="devices",
+    )
+    registration_id = models.CharField(max_length=255, unique=True)
+    id_type = models.CharField(max_length=10, choices=IdType.choices, default=IdType.FID)
+    platform = models.CharField(max_length=10, choices=Platform.choices)
+    last_seen_at = models.DateTimeField(default=timezone.now)
+
+    def __str__(self):
+        return f"{self.platform} device for {self.user}"
 
 
 # --------------------------------------------------------------------------- #

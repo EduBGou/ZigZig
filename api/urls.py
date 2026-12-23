@@ -88,7 +88,24 @@ urlpatterns = [
     path('warranty-claims/<int:id>/resolve', views.warranty_claim_resolve, name='warranty-claim-resolve'),
 
     # --- Notifications ---
+    path('devices', views.devices, name='devices'),
+    path('devices/<int:id>', views.device_detail, name='device-detail'),
+    path(
+        'users/me/notification-preferences',
+        views.user_notification_preferences,
+        name='user-notification-preferences',
+    ),
+    path(
+        'providers/<int:id>/match-alert-preferences',
+        views.provider_match_alert_preferences,
+        name='match-alert-preferences',
+    ),
     path('notifications', views.notifications, name='notifications'),
+    path(
+        'notifications/unread-count',
+        views.notifications_unread_count,
+        name='notifications-unread-count',
+    ),
     path('notifications/read-all', views.notifications_read_all, name='notifications-read-all'),
     path('notifications/<int:id>/read', views.notification_read, name='notification-read'),
 ]

@@ -25,6 +25,7 @@ class OpenAPIDocumentationTests(APITestCase):
                 "Marketplace",
                 "Service requests",
                 "Bids",
+                "Notifications",
             ],
         )
 

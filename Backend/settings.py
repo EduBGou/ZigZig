@@ -48,10 +48,19 @@ SPECTACULAR_SETTINGS = {
             "name": "Bids",
             "description": "Provider bids, reviews, acceptance and rejection.",
         },
+        {
+            "name": "Notifications",
+            "description": (
+                "In-app notification inbox, device registration, user push "
+                "preferences and match alert settings."
+            ),
+        },
     ],
     "ENUM_NAME_OVERRIDES": {
         "ServiceRequestStatusEnum": "api.models.ServiceRequest.Status",
         "BidStatusEnum": "api.models.Bid.Status",
+        "NotificationTypeEnum": "api.models.Notification.Type",
+        "ProviderTypeEnum": "api.models.Provider.Type",
     },
 }
 
