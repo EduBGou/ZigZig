@@ -8,11 +8,22 @@ from .auth_views import login, logout, me, refresh, register
 from .bid_views import (
     bid_accept,
     bid_detail,
+    bid_quotes,
     bid_reject,
     bid_review,
     bid_revise,
     bid_withdraw,
     bids,
+    quote_accept,
+    quote_reject,
+)
+from .booking_views import (
+    booking_cancel,
+    booking_confirm_completion,
+    booking_detail,
+    booking_mark_complete,
+    booking_report_issue,
+    bookings,
 )
 from .catalog_views import categories, service_detail, services
 from .marketplace_views import marketplace_request_detail, marketplace_requests
@@ -40,15 +51,7 @@ from .service_request_views import (
     service_requests,
 )
 from .stub_views import (
-    bid_quotes,
-    booking_cancel,
-    booking_confirm_completion,
-    booking_detail,
-    booking_mark_complete,
     booking_payments,
-    booking_report_issue,
-    booking_warranty_claims,
-    bookings,
     match_dismiss,
     matches,
     notification_read,
@@ -56,9 +59,10 @@ from .stub_views import (
     notifications_read_all,
     payment_detail,
     provider_notification_preferences,
-    quote_accept,
-    quote_reject,
     service_request_messages,
+)
+from .warranty_views import (
+    booking_warranty_claims,
     warranty_claim_detail,
     warranty_claim_respond,
     warranty_claim_resolve,

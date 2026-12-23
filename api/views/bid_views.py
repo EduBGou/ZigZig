@@ -15,7 +15,14 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from .. import serializers
-from ..models import Bid, Booking, ProviderAdmin, ServiceRequest
+from ..models import (
+    Bid,
+    Booking,
+    ProviderAdmin,
+    Quote,
+    QuoteItem,
+    ServiceRequest,
+)
 from ..services.service_requests import close_if_expired
 from .helpers import (
     _is_provider_admin,
@@ -212,6 +219,7 @@ def bid_detail(request, id):
         "start_datetime",
         "end_datetime",
         "conditions",
+        "warranty_days",
         "warranty_terms",
         "message",
         "expires_at",
@@ -262,6 +270,7 @@ def _revise_bid(request, bid):
         "proposed_start": bid.proposed_start,
         "proposed_end": bid.proposed_end,
         "conditions": bid.conditions,
+        "warranty_days": bid.warranty_days,
         "warranty_terms": bid.warranty_terms,
         "message": bid.message,
         "expires_at": bid.expires_at,
@@ -522,14 +531,21 @@ def bid_accept(request, id):
         )
 
         # Acceptance is the only path that creates a booking and unlocks the
-        # exact address for the awarded Provider.
+        # exact address for the awarded Provider. Budget bids create a visit
+        # booking; their execution booking is created when a quote is accepted.
+        booking_kind = (
+            Booking.Kind.VISIT
+            if bid.pricing_model == Bid.PricingModel.BUDGET
+            else Booking.Kind.EXECUTION
+        )
         Booking.objects.get_or_create(
             bid=bid,
-            kind=Booking.Kind.EXECUTION,
+            kind=booking_kind,
             defaults={
                 "service_request": service_request,
                 "start_datetime": bid.proposed_start,
                 "end_datetime": bid.proposed_end,
+                "warranty_days": bid.warranty_days,
                 "warranty_terms": bid.warranty_terms,
             },
         )
@@ -572,3 +588,232 @@ def bid_reject(request, id):
         bid.save(update_fields=["status", "requires_review"])
 
     return _bid_response(bid)
+
+
+@extend_schema(
+    methods=["GET"],
+    tags=["Bids"],
+    summary="List quotes for a bid",
+    responses={
+        200: serializers.QuoteSerializer(many=True),
+        403: serializers.DetailSerializer,
+        404: serializers.DetailSerializer,
+    },
+)
+@extend_schema(
+    methods=["POST"],
+    tags=["Bids"],
+    summary="Submit a quote for a bid",
+    description=(
+        "Provider Admin of the bidding provider only. Accepts optional "
+        "`warranty_days` and `warranty_terms` in addition to price and scope."
+    ),
+    request=serializers.QuoteCreateSerializer,
+    responses={
+        201: serializers.QuoteSerializer,
+        400: serializers.DetailSerializer,
+        403: serializers.DetailSerializer,
+        404: serializers.DetailSerializer,
+        409: serializers.DetailSerializer,
+    },
+)
+@api_view(["GET", "POST"])
+@permission_classes([IsAuthenticated])
+def bid_quotes(request, id):
+    bid = _get_bid_with_relations(id)
+    if request.method == "GET":
+        if not _bid_visible_to(request.user, bid):
+            raise PermissionDenied("you cannot view quotes for this bid.")
+        quotes = bid.quotes.select_related("bid").prefetch_related("items").all()
+        return Response(serializers.QuoteSerializer(quotes, many=True).data)
+
+    if not _is_provider_admin(request.user, bid.provider):
+        raise PermissionDenied("only the bidding provider can submit quotes.")
+
+    serializer = serializers.QuoteCreateSerializer(data=request.data)
+    serializer.is_valid(raise_exception=True)
+    validated = dict(serializer.validated_data)
+    items = validated.pop("items", [])
+
+    with transaction.atomic():
+        locked_bid = get_object_or_404(
+            Bid.objects.select_for_update().select_related("provider"),
+            pk=bid.pk,
+        )
+        if not _is_provider_admin(request.user, locked_bid.provider):
+            raise PermissionDenied("only the bidding provider can submit quotes.")
+        if locked_bid.status in [
+            Bid.Status.WITHDRAWN,
+            Bid.Status.REJECTED,
+            Bid.Status.SUPERSEDED,
+            Bid.Status.EXPIRED,
+        ]:
+            return Response(
+                {"detail": "quotes cannot be submitted for this bid."},
+                status=status.HTTP_409_CONFLICT,
+            )
+        highest_version = (
+            locked_bid.quotes.aggregate(max_version=Max("version"))["max_version"]
+            or 0
+        )
+        quote = Quote.objects.create(
+            bid=locked_bid,
+            version=highest_version + 1,
+            status=Quote.Status.SENT,
+            **validated,
+        )
+        for item in items:
+            QuoteItem.objects.create(quote=quote, **item)
+
+    quote = Quote.objects.select_related("bid").prefetch_related("items").get(pk=quote.pk)
+    return Response(
+        serializers.QuoteSerializer(quote).data,
+        status=status.HTTP_201_CREATED,
+    )
+
+
+@extend_schema(
+    tags=["Bids"],
+    summary="Accept a quote and create the execution booking",
+    description=(
+        "Client who owns the request only. Copies the quote's warranty data to "
+        "the execution Booking, atomically."
+    ),
+    request=None,
+    responses={
+        200: serializers.QuoteSerializer,
+        403: serializers.DetailSerializer,
+        404: serializers.DetailSerializer,
+        409: serializers.DetailSerializer,
+    },
+)
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def quote_accept(request, id):
+    with transaction.atomic():
+        quote = get_object_or_404(
+            Quote.objects.select_for_update().select_related(
+                "bid__provider", "bid__service_request"
+            ),
+            pk=id,
+        )
+        bid = get_object_or_404(
+            Bid.objects.select_for_update().select_related(
+                "provider", "service_request"
+            ),
+            pk=quote.bid_id,
+        )
+        service_request = get_object_or_404(
+            ServiceRequest.objects.select_for_update(),
+            pk=bid.service_request_id,
+        )
+        if service_request.client_id != request.user.id:
+            raise PermissionDenied(
+                "only the client who published this request can accept quotes."
+            )
+        if quote.status not in [Quote.Status.DRAFT, Quote.Status.SENT]:
+            return Response(
+                {"detail": "this quote is not active."},
+                status=status.HTTP_409_CONFLICT,
+            )
+        if service_request.bids.filter(status=Bid.Status.ACCEPTED).exclude(
+            pk=bid.pk
+        ).exists():
+            return Response(
+                {"detail": "another bid has already been accepted."},
+                status=status.HTTP_409_CONFLICT,
+            )
+        if bid.status in [
+            Bid.Status.WITHDRAWN,
+            Bid.Status.REJECTED,
+            Bid.Status.EXPIRED,
+            Bid.Status.SUPERSEDED,
+        ]:
+            return Response(
+                {"detail": "this bid is not active."},
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        if bid.status != Bid.Status.ACCEPTED:
+            bid.status = Bid.Status.ACCEPTED
+            bid.requires_review = False
+            bid.reviewed_at = timezone.now()
+            bid.save(update_fields=["status", "requires_review", "reviewed_at"])
+            service_request.bids.filter(
+                status__in=[Bid.Status.SUBMITTED, Bid.Status.REQUIRES_REVIEW]
+            ).exclude(pk=bid.pk).update(status=Bid.Status.REJECTED)
+        if service_request.status == ServiceRequest.Status.OPEN:
+            previous = service_request.status
+            service_request.status = ServiceRequest.Status.AWARDED
+            service_request.save(update_fields=["status"])
+            _record_status(
+                service_request,
+                previous_status=previous,
+                new_status=ServiceRequest.Status.AWARDED,
+                user=request.user,
+            )
+        elif service_request.status != ServiceRequest.Status.AWARDED:
+            return Response(
+                {"detail": "this service request is not open for acceptance."},
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        quote.status = Quote.Status.ACCEPTED
+        quote.save(update_fields=["status"])
+        Quote.objects.filter(bid=bid).exclude(pk=quote.pk).filter(
+            status__in=[Quote.Status.DRAFT, Quote.Status.SENT]
+        ).update(status=Quote.Status.REJECTED)
+
+        Booking.objects.get_or_create(
+            bid=bid,
+            kind=Booking.Kind.EXECUTION,
+            defaults={
+                "service_request": service_request,
+                "quote": quote,
+                "start_datetime": bid.proposed_start,
+                "end_datetime": bid.proposed_end,
+                "warranty_days": quote.warranty_days,
+                "warranty_terms": quote.warranty_terms,
+            },
+        )
+
+    quote = Quote.objects.select_related("bid").prefetch_related("items").get(pk=quote.pk)
+    return Response(serializers.QuoteSerializer(quote).data)
+
+
+@extend_schema(
+    tags=["Bids"],
+    summary="Reject a quote",
+    description="Client who owns the request only.",
+    request=None,
+    responses={
+        200: serializers.QuoteSerializer,
+        403: serializers.DetailSerializer,
+        404: serializers.DetailSerializer,
+        409: serializers.DetailSerializer,
+    },
+)
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def quote_reject(request, id):
+    with transaction.atomic():
+        quote = get_object_or_404(
+            Quote.objects.select_for_update().select_related(
+                "bid__service_request"
+            ),
+            pk=id,
+        )
+        if quote.bid.service_request.client_id != request.user.id:
+            raise PermissionDenied(
+                "only the client who published this request can reject quotes."
+            )
+        if quote.status not in [Quote.Status.DRAFT, Quote.Status.SENT]:
+            return Response(
+                {"detail": "only an active quote can be rejected."},
+                status=status.HTTP_409_CONFLICT,
+            )
+        quote.status = Quote.Status.REJECTED
+        quote.save(update_fields=["status"])
+
+    quote = Quote.objects.select_related("bid").prefetch_related("items").get(pk=quote.pk)
+    return Response(serializers.QuoteSerializer(quote).data)
