@@ -1,8 +1,10 @@
 """Shared fixtures and helpers for the API test suite."""
 
+import tempfile
 from datetime import timedelta
 
 from django.contrib.auth import get_user_model
+from django.test import override_settings
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
@@ -17,6 +19,26 @@ PASSWORD = "Str0ng-Passw0rd!"
 
 
 class AuthTestBase(APITestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._media_dir = tempfile.TemporaryDirectory()
+        cls._media_override = override_settings(MEDIA_ROOT=cls._media_dir.name)
+        cls._media_override.enable()
+        try:
+            super().setUpClass()
+        except Exception:
+            cls._media_override.disable()
+            cls._media_dir.cleanup()
+            raise
+
+    @classmethod
+    def tearDownClass(cls):
+        try:
+            super().tearDownClass()
+        finally:
+            cls._media_override.disable()
+            cls._media_dir.cleanup()
+
     def create_user(
         self,
         email="client@example.com",

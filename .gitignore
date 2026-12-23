@@ -15,6 +15,9 @@ __pycache__/
 db.sqlite3
 media/
 staticfiles/
+# Legacy upload folders created when MEDIA_ROOT was not configured
+request_attachments/
+warranty_claims/
 
 # Environment and secrets
 .env
