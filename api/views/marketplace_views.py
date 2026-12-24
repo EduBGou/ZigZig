@@ -7,6 +7,7 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 
 from .. import serializers
+from ..models import ServiceRequest
 from ..services.service_requests import close_if_expired
 from .helpers import _is_awarded_provider, _request_queryset, _request_response
 from .search_views import SEARCH_PARAMETERS, search_service_requests
@@ -53,7 +54,10 @@ def marketplace_requests(request):
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
 def marketplace_request_detail(request, id):
-    service_request = get_object_or_404(_request_queryset(), pk=id)
+    service_request = get_object_or_404(
+        _request_queryset().filter(kind=ServiceRequest.Kind.PUBLIC_SERVICE),
+        pk=id,
+    )
     close_if_expired(service_request, changed_by=request.user)
 
     include_private = (

@@ -19,7 +19,7 @@ from .common import ServiceRequestTestBase
 
 
 class ServiceRequestCreationTests(ServiceRequestTestBase):
-    def test_client_creates_request_with_location_windows_budget_and_expiry(self):
+    def test_client_creates_request_with_location_budget_and_expiry(self):
         self.authenticate(self.client_user)
         response = self.client.post(
             reverse("service-requests"),
@@ -35,15 +35,15 @@ class ServiceRequestCreationTests(ServiceRequestTestBase):
             service_request.address_line, "Rua dos Pinheiros, 123, apartment 45"
         )
         self.assertEqual(service_request.status, ServiceRequest.Status.OPEN)
-        self.assertEqual(service_request.time_windows.count(), 1)
         self.assertEqual(response.data["address_line"], service_request.address_line)
         self.assertEqual(response.data["service_name"], self.service.name)
-        self.assertEqual(len(response.data["time_windows"]), 1)
+        self.assertNotIn("time_windows", response.data)
+        self.assertNotIn("preferred_time_windows", response.data)
+        self.assertNotIn("flexible_schedule", response.data)
 
     def test_create_request_with_attachment(self):
         self.authenticate(self.client_user)
         payload = self.request_payload()
-        payload["time_windows"] = json.dumps(payload["time_windows"])
         payload["attachments"] = [
             SimpleUploadedFile("photo.jpg", b"fake-image", content_type="image/jpeg")
         ]

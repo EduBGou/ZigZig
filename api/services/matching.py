@@ -34,6 +34,8 @@ def _preference_allows(preference, service_request):
 def matching_providers(service_request):
     """Return providers whose profile and alert filters match the request."""
 
+    if service_request.kind != ServiceRequest.Kind.PUBLIC_SERVICE:
+        return []
     specialty_provider_ids = ProviderSpecialty.objects.filter(
         service_id=service_request.service_id
     ).values_list("provider_id", flat=True)
@@ -63,6 +65,8 @@ def matching_providers(service_request):
 def match_service_request(service_request):
     """Create missing idempotent matches for an open service request."""
 
+    if service_request.kind != ServiceRequest.Kind.PUBLIC_SERVICE:
+        return []
     if service_request.status != ServiceRequest.Status.OPEN:
         return []
     if service_request.expires_at <= timezone.now():

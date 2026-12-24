@@ -34,6 +34,16 @@ _DEFAULT_TITLES = {
     Notification.Type.WARRANTY_CLAIM_RESPONDED: "Warranty claim updated",
     Notification.Type.WARRANTY_CLAIM_RESOLVED: "Warranty claim resolved",
     Notification.Type.WARRANTY_CLAIM_REJECTED: "Warranty claim rejected",
+    Notification.Type.VISIT_PROPOSED: "Visit proposed",
+    Notification.Type.VISIT_ACCEPTED: "Visit accepted",
+    Notification.Type.BID_COUNTERED: "Bid countered",
+    Notification.Type.BOOKING_PAID: "Booking paid",
+    Notification.Type.BOOKING_CANCELLED: "Booking cancelled",
+    Notification.Type.BOOKING_REFUNDED: "Booking refunded",
+    Notification.Type.BOOKING_AWAITING_CONFIRMATION: "Booking awaiting confirmation",
+    Notification.Type.SCHEDULE_PROPOSED: "Schedule proposed",
+    Notification.Type.SCHEDULE_ACCEPTED: "Schedule accepted",
+    Notification.Type.SCHEDULE_REJECTED: "Schedule rejected",
     Notification.Type.SYSTEM: "Notification",
 }
 

@@ -69,9 +69,13 @@ def _record_review_history(
 
 
 def _is_fulfilled(service_request):
+    if service_request.bookings.filter(
+        status__in=[Booking.Status.COMPLETED, Booking.Status.REFUNDED]
+    ).exists():
+        return True
     if service_request.status == ServiceRequest.Status.COMPLETED:
         return True
-    return service_request.bookings.filter(status=Booking.Status.COMPLETED).exists()
+    return False
 
 
 def _resolve_provider(service_request, data):
@@ -83,7 +87,7 @@ def _resolve_provider(service_request, data):
     completed = [
         booking
         for booking in bookings
-        if booking.status == Booking.Status.COMPLETED
+        if booking.status in (Booking.Status.COMPLETED, Booking.Status.REFUNDED)
     ]
     for booking in completed + bookings:
         if booking.bid_id and booking.bid.provider_id:

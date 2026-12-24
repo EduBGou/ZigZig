@@ -58,7 +58,14 @@ SPECTACULAR_SETTINGS = {
     ],
     "ENUM_NAME_OVERRIDES": {
         "ServiceRequestStatusEnum": "api.models.ServiceRequest.Status",
+        "ServiceRequestKindEnum": "api.models.ServiceRequest.Kind",
         "BidStatusEnum": "api.models.Bid.Status",
+        "BidSideEnum": "api.models.Bid.Side",
+        "BookingStatusEnum": "api.models.Booking.Status",
+        "BookingKindEnum": "api.models.Booking.Kind",
+        "BookingPartyEnum": "api.models.Booking.Party",
+        "PaymentStatusEnum": "api.models.Payment.Status",
+        "ScheduleProposalStatusEnum": "api.models.ScheduleProposal.Status",
         "NotificationTypeEnum": "api.models.Notification.Type",
         "ProviderTypeEnum": "api.models.Provider.Type",
     },
@@ -74,6 +81,26 @@ SIMPLE_JWT = {
 }
 
 AUTH_USER_MODEL = "api.User"
+
+# Configurable booking lifecycle timings (hours unless stated otherwise).
+BOOKING_PAYMENT_TIMEOUT_HOURS = int(
+    os.getenv("BOOKING_PAYMENT_TIMEOUT_HOURS", "24")
+)
+LATE_CANCELLATION_WINDOW_HOURS = int(
+    os.getenv("LATE_CANCELLATION_WINDOW_HOURS", "24")
+)
+LATE_CANCELLATION_RETENTION_PERCENT = os.getenv(
+    "LATE_CANCELLATION_RETENTION_PERCENT", "10"
+)
+CONFIRMATION_WINDOW_HOURS = int(
+    os.getenv("CONFIRMATION_WINDOW_HOURS", "48")
+)
+VISIT_CONFIRMATION_WINDOW_HOURS = int(
+    os.getenv("VISIT_CONFIRMATION_WINDOW_HOURS", "48")
+)
+SERVICE_CONFIRMATION_WINDOW_HOURS = int(
+    os.getenv("SERVICE_CONFIRMATION_WINDOW_HOURS", "48")
+)
 
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.

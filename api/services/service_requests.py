@@ -3,11 +3,16 @@
 from django.db import transaction
 from django.utils import timezone
 
-from api.models import RequestStatusHistory, ServiceRequest
+from api.models import Bid, RequestStatusHistory, ServiceRequest
 
 
 def close_if_expired(service_request, changed_by=None):
-    """Move a single open request to `expired` when its deadline has passed."""
+    """Move a single open request to `expired` when its deadline has passed.
+
+    Expiring a PublicService also cancels open/awarded Visits originated from it
+    and closes pending negotiation bids. A Visit expires/cancels its own bids.
+    """
+
     if service_request.status != ServiceRequest.Status.OPEN:
         return False
     if service_request.expires_at > timezone.now():
@@ -21,11 +26,19 @@ def close_if_expired(service_request, changed_by=None):
         new_status=ServiceRequest.Status.EXPIRED,
         changed_by=changed_by,
     )
+    service_request.bids.filter(
+        status__in=[Bid.Status.SUBMITTED, Bid.Status.REQUIRES_REVIEW]
+    ).update(status=Bid.Status.EXPIRED)
+    if service_request.kind == ServiceRequest.Kind.PUBLIC_SERVICE:
+        from .bookings import cancel_unfinished_visits
+
+        cancel_unfinished_visits(service_request, changed_by)
     return True
 
 
 def expire_overdue_requests():
     """Lazily close every open request whose expiration date has passed."""
+
     now = timezone.now()
     ids = list(
         ServiceRequest.objects.filter(

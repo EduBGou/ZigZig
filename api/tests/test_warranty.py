@@ -11,7 +11,6 @@ from ..models import (
     Bid,
     Booking,
     Notification,
-    Quote,
     WarrantyClaim,
 )
 from .common import ServiceRequestTestBase
@@ -33,10 +32,18 @@ class WarrantyTestBase(ServiceRequestTestBase):
         return service_request, bid, booking
 
     def complete_booking(self, booking):
-        self.authenticate(self.provider_admin)
-        mark = self.client.post(reverse("booking-mark-complete", args=[booking.id]))
-        self.assertEqual(mark.status_code, status.HTTP_200_OK)
         self.authenticate(self.client_user)
+        pay = self.client.post(reverse("booking-pay", args=[booking.id]))
+        self.assertEqual(pay.status_code, status.HTTP_200_OK)
+        booking.refresh_from_db()
+        now = timezone.now()
+        duration = booking.bid.estimated_duration or timedelta(hours=1)
+        booking.start_datetime = now - duration - timedelta(minutes=5)
+        booking.end_datetime = now - timedelta(minutes=5)
+        booking.status = Booking.Status.AWAITING_CONFIRMATION
+        booking.save(
+            update_fields=["start_datetime", "end_datetime", "status"]
+        )
         confirm = self.client.post(
             reverse("booking-confirm-completion", args=[booking.id])
         )
@@ -55,7 +62,7 @@ class WarrantyTestBase(ServiceRequestTestBase):
         )
 
 
-class WarrantyBidAndQuoteTests(WarrantyTestBase):
+class WarrantyBidTests(WarrantyTestBase):
     def test_bid_can_be_created_with_and_without_warranty(self):
         service_request = self.create_request()
         with_warranty = self.submit_bid(
@@ -64,18 +71,14 @@ class WarrantyBidAndQuoteTests(WarrantyTestBase):
         self.assertEqual(with_warranty.warranty_days, 90)
         self.assertEqual(with_warranty.warranty_terms, "One year on parts.")
 
-        self.authenticate(self.provider_admin)
-        response = self.client.patch(
-            reverse("bid-detail", args=[with_warranty.id]),
-            {"warranty_days": None, "warranty_terms": ""},
-            format="json",
+        other_request = self.create_request(title="No warranty request")
+        without_warranty = self.submit_bid(
+            other_request, warranty_days=None, warranty_terms=""
         )
-        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
-        self.assertIsNone(response.data["warranty_days"])
-        self.assertEqual(response.data["warranty_terms"], "")
-        self.assertIn("warranty_expires_at", response.data)
-        self.assertIn("has_active_warranty", response.data)
-        self.assertFalse(response.data["has_active_warranty"])
+        self.assertIsNone(without_warranty.warranty_days)
+        self.assertEqual(without_warranty.warranty_terms, "")
+        self.assertIsNone(without_warranty.warranty_expires_at)
+        self.assertFalse(without_warranty.has_active_warranty)
 
     def test_bid_without_warranty_exposes_null_period(self):
         service_request = self.create_request()
@@ -94,6 +97,12 @@ class WarrantyBidAndQuoteTests(WarrantyTestBase):
     def test_bid_revision_accepts_warranty_days(self):
         service_request = self.create_request()
         bid = self.submit_bid(service_request)
+        self.authenticate(self.client_user)
+        self.client.patch(
+            reverse("service-request-detail", args=[service_request.id]),
+            {"title": "Updated requirements"},
+            format="json",
+        )
         self.authenticate(self.provider_admin)
         response = self.client.post(
             reverse("bid-revise", args=[bid.id]),
@@ -113,74 +122,6 @@ class WarrantyBidAndQuoteTests(WarrantyTestBase):
         self.assertEqual(booking.warranty_terms, "Parts and labour covered.")
         self.assertIsNone(booking.warranty_expires_at)
         self.assertFalse(booking.has_active_warranty)
-
-        # Later quote submissions do not mutate the booking's warranty snapshot.
-        self.authenticate(self.provider_admin)
-        quote_response = self.client.post(
-            reverse("bid-quotes", args=[bid.id]),
-            {
-                "description": "Updated quote",
-                "price": "300.00",
-                "warranty_days": 10,
-                "warranty_terms": "Changed",
-            },
-            format="json",
-        )
-        self.assertEqual(quote_response.status_code, status.HTTP_201_CREATED)
-        booking.refresh_from_db()
-        self.assertEqual(booking.warranty_days, 45)
-        self.assertEqual(booking.warranty_terms, "Parts and labour covered.")
-
-    def test_quote_can_be_created_with_and_without_warranty_and_copied_on_accept(self):
-        service_request = self.create_request()
-        bid = self.submit_bid(
-            service_request,
-            pricing_model=Bid.PricingModel.BUDGET,
-            price=None,
-            warranty_days=30,
-        )
-        self.authenticate(self.client_user)
-        self.assertEqual(
-            self.client.post(reverse("bid-accept", args=[bid.id])).status_code,
-            status.HTTP_200_OK,
-        )
-
-        self.authenticate(self.provider_admin)
-        quote_without = self.client.post(
-            reverse("bid-quotes", args=[bid.id]),
-            {"description": "No warranty quote", "price": "400.00"},
-            format="json",
-        )
-        self.assertEqual(quote_without.status_code, status.HTTP_201_CREATED)
-        self.assertIsNone(quote_without.data["warranty_days"])
-        self.assertIn("warranty_expires_at", quote_without.data)
-        self.assertFalse(quote_without.data["has_active_warranty"])
-
-        quote_with = self.client.post(
-            reverse("bid-quotes", args=[bid.id]),
-            {
-                "description": "Warranty quote",
-                "price": "450.00",
-                "warranty_days": 180,
-                "warranty_terms": "Six months warranty.",
-            },
-            format="json",
-        )
-        self.assertEqual(quote_with.status_code, status.HTTP_201_CREATED)
-        self.assertEqual(quote_with.data["warranty_days"], 180)
-        self.assertTrue(quote_with.data["has_active_warranty"])
-
-        self.authenticate(self.client_user)
-        accepted = self.client.post(
-            reverse("quote-accept", args=[quote_with.data["id"]])
-        )
-        self.assertEqual(accepted.status_code, status.HTTP_200_OK)
-        self.assertEqual(accepted.data["status"], Quote.Status.ACCEPTED)
-        booking = Booking.objects.get(
-            bid=bid, kind=Booking.Kind.EXECUTION
-        )
-        self.assertEqual(booking.warranty_days, 180)
-        self.assertEqual(booking.warranty_terms, "Six months warranty.")
 
     def test_booking_serializer_exposes_warranty_fields(self):
         _, _, booking = self.create_accepted_booking(warranty_days=30)
@@ -219,7 +160,6 @@ class WarrantyOpenAPITests(WarrantyTestBase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         schema = response.json()
         for path in (
-            "/api/v1/bids/{id}/quotes",
             "/api/v1/bookings/{id}/warranty-claims",
             "/api/v1/warranty-claims/{id}",
             "/api/v1/warranty-claims/{id}/respond",
@@ -333,17 +273,14 @@ class WarrantyClaimTests(WarrantyTestBase):
 
     def test_claim_rejected_on_visit_booking(self):
         service_request = self.create_request()
-        bid = self.submit_bid(
-            service_request,
-            pricing_model=Bid.PricingModel.BUDGET,
-            price=None,
-            warranty_days=30,
-        )
-        self.authenticate(self.client_user)
-        self.client.post(reverse("bid-accept", args=[bid.id]))
-        visit = Booking.objects.get(bid=bid, kind=Booking.Kind.VISIT)
-        Booking.objects.filter(pk=visit.pk).update(
+        bid = self.submit_bid(service_request, warranty_days=30)
+        visit = Booking.objects.create(
+            service_request=service_request,
+            bid=bid,
+            kind=Booking.Kind.VISIT,
             status=Booking.Status.COMPLETED,
+            warranty_days=30,
+            warranty_terms="Visit warranty.",
             warranty_expires_at=timezone.now() + timedelta(days=30),
         )
         response = self.open_claim(visit)

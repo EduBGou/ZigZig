@@ -233,7 +233,17 @@ class MatchAlertPreference(models.Model):
 # --------------------------------------------------------------------------- #
 
 class ServiceRequest(models.Model):
-    """The Client's published proposal. Exact address is exposed only after award (BR15)."""
+    """General request model behind PublicService and Visit proxy models.
+
+    A PublicService is the Client's published proposal and is visible in the
+    marketplace. A Visit is a private proposal originated by a Provider from a
+    PublicService; it always belongs to that PublicService's Client and to the
+    proposing Provider. Exact address is exposed only after award (BR15).
+    """
+
+    class Kind(models.TextChoices):
+        PUBLIC_SERVICE = "public_service", "Public service"
+        VISIT = "visit", "Visit"
 
     class Status(models.TextChoices):
         OPEN = "open", "Open"
@@ -242,8 +252,38 @@ class ServiceRequest(models.Model):
         CANCELLED = "cancelled", "Cancelled"
         EXPIRED = "expired", "Expired"
 
+    kind = models.CharField(
+        max_length=20,
+        choices=Kind.choices,
+        default=Kind.PUBLIC_SERVICE,
+        db_index=True,
+    )
     client = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="service_requests")
     service = models.ForeignKey(Service, on_delete=models.PROTECT, related_name="service_requests")
+    # Visit fields: origin_request is the source PublicService and provider is
+    # the Provider that proposed (and later executes) the Visit.
+    origin_request = models.ForeignKey(
+        "self",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="visits",
+    )
+    provider = models.ForeignKey(
+        Provider,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="visits",
+    )
+    estimated_service_value = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(0)],
+    )
+    service_value_note = models.TextField(blank=True)
     title = models.CharField(max_length=200)
     description = models.TextField()
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.OPEN, db_index=True)
@@ -261,7 +301,6 @@ class ServiceRequest(models.Model):
 
     budget_min = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
     budget_max = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
-    flexible_schedule = models.BooleanField(default=False)
 
     # Incremented whenever requirements change after publication. Bids record the
     # version they were submitted against so an outdated bid cannot be accepted
@@ -300,19 +339,49 @@ class ServiceRequest(models.Model):
     def requirements_version(self):
         return self.version
 
+    @property
+    def is_visit(self):
+        return self.kind == self.Kind.VISIT
 
-class RequestTimeWindow(models.Model):
-    """Client's preferred windows. Ignored when the request has flexible_schedule."""
+    @property
+    def is_public_service(self):
+        return self.kind == self.Kind.PUBLIC_SERVICE
 
-    service_request = models.ForeignKey(ServiceRequest, on_delete=models.CASCADE, related_name="time_windows")
-    window_start = models.DateTimeField()
-    window_end = models.DateTimeField()
+
+class PublicServiceManager(models.Manager):
+    def get_queryset(self):
+        return super().get_queryset().filter(kind=ServiceRequest.Kind.PUBLIC_SERVICE)
+
+
+class VisitManager(models.Manager):
+    def get_queryset(self):
+        return super().get_queryset().filter(kind=ServiceRequest.Kind.VISIT)
+
+
+class PublicService(ServiceRequest):
+    """Proxy for the Client's public marketplace request."""
+
+    objects = PublicServiceManager()
 
     class Meta:
-        ordering = ["window_start"]
-        constraints = [
-            models.CheckConstraint(condition=Q(window_end__gt=F("window_start")), name="window_end_after_start"),
-        ]
+        proxy = True
+
+    def save(self, *args, **kwargs):
+        self.kind = ServiceRequest.Kind.PUBLIC_SERVICE
+        return super().save(*args, **kwargs)
+
+
+class Visit(ServiceRequest):
+    """Proxy for a private Visit proposed by one Provider from a PublicService."""
+
+    objects = VisitManager()
+
+    class Meta:
+        proxy = True
+
+    def save(self, *args, **kwargs):
+        self.kind = ServiceRequest.Kind.VISIT
+        return super().save(*args, **kwargs)
 
 
 class RequestAttachment(models.Model):
@@ -338,20 +407,15 @@ class RequestStatusHistory(models.Model):
 
 
 # --------------------------------------------------------------------------- #
-# Bids, quotes and messages
+# Bids and messages
 # --------------------------------------------------------------------------- #
 
 class Bid(models.Model):
     """
-    A Provider's response to a request. Revising creates a new version and marks the
-    previous one `superseded` (BR9). The proposed schedule is checked against no calendar (BR10).
-    For Budget bids, `price` stays empty until a quote is registered; the proposed
-    start/end then describe the technical visit.
+    A Provider's proposal for a service request. Every counterproposal creates a new
+    immutable version and marks the previous one `superseded` (BR9). Nothing here
+    reserves a calendar slot (BR10).
     """
-
-    class PricingModel(models.TextChoices):
-        FIXED = "fixed", "Fixed price (Preço Fixo)"
-        BUDGET = "budget", "Budget (Orçamento)"
 
     class Status(models.TextChoices):
         SUBMITTED = "submitted", "Submitted"
@@ -361,26 +425,43 @@ class Bid(models.Model):
         WITHDRAWN = "withdrawn", "Withdrawn"
         EXPIRED = "expired", "Expired"
         SUPERSEDED = "superseded", "Superseded"
+        CANCELLED = "cancelled", "Cancelled"
+
+    class Side(models.TextChoices):
+        PROVIDER = "provider", "Provider"
+        CLIENT = "client", "Client"
 
     service_request = models.ForeignKey(ServiceRequest, on_delete=models.CASCADE, related_name="bids")
     provider = models.ForeignKey(Provider, on_delete=models.PROTECT, related_name="bids")
+    author = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="authored_bids",
+    )
+    side = models.CharField(
+        max_length=10,
+        choices=Side.choices,
+        default=Side.PROVIDER,
+        db_index=True,
+    )
     version = models.PositiveIntegerField(default=1)
     # Request version this bid was submitted against. When the Client edits the
     # request, older bids must be reviewed/revalidated before acceptance.
     request_version = models.PositiveIntegerField(default=1)
     requires_review = models.BooleanField(default=False)
     reviewed_at = models.DateTimeField(null=True, blank=True)
-    pricing_model = models.CharField(max_length=10, choices=PricingModel.choices)
 
-    price = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
-    visit_fee = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
-    deductible_visit_fee = models.BooleanField(default=False)
-
-    proposed_start = models.DateTimeField()
-    proposed_end = models.DateTimeField()
+    price = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        validators=[MinValueValidator(0)],
+    )
     conditions = models.TextField(blank=True)
     warranty_days = models.PositiveIntegerField(null=True, blank=True)
     warranty_terms = models.TextField(blank=True)  # explicit "no warranty" statement when applicable (BR24)
+    estimated_duration = models.DurationField(null=True, blank=True)
     message = models.TextField(blank=True)
 
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.SUBMITTED, db_index=True)
@@ -399,11 +480,6 @@ class Bid(models.Model):
                 fields=["service_request", "provider"],
                 condition=Q(status__in=["submitted", "requires_review"]),
                 name="uniq_active_bid_per_request_provider",
-            ),
-            models.CheckConstraint(condition=Q(proposed_end__gt=F("proposed_start")), name="bid_end_after_start"),
-            models.CheckConstraint(
-                condition=Q(pricing_model="budget") | Q(price__isnull=False),
-                name="bid_fixed_requires_price",
             ),
         ]
         indexes = [
@@ -437,53 +513,6 @@ class Bid(models.Model):
     @property
     def has_active_warranty(self):
         return bool(self.warranty_days and self.warranty_days > 0)
-
-
-class Quote(models.Model):
-    """Final price, scope and duration registered after a technical visit (Budget bids only)."""
-
-    class Status(models.TextChoices):
-        DRAFT = "draft", "Draft"
-        SENT = "sent", "Sent"
-        ACCEPTED = "accepted", "Accepted"
-        REJECTED = "rejected", "Rejected"
-        EXPIRED = "expired", "Expired"
-
-    bid = models.ForeignKey(Bid, on_delete=models.CASCADE, related_name="quotes")
-    version = models.PositiveIntegerField(default=1)
-    description = models.TextField()
-    price = models.DecimalField(max_digits=10, decimal_places=2)
-    duration = models.DurationField(null=True, blank=True)
-    warranty_days = models.PositiveIntegerField(null=True, blank=True)
-    warranty_terms = models.TextField(blank=True)
-    status = models.CharField(max_length=20, choices=Status.choices, default=Status.DRAFT)
-    created_at = models.DateTimeField(auto_now_add=True)
-    expires_at = models.DateTimeField(null=True, blank=True)
-
-    class Meta:
-        ordering = ["-created_at"]
-        constraints = [
-            models.UniqueConstraint(fields=["bid", "version"], name="uniq_quote_bid_version"),
-        ]
-
-    def __str__(self):
-        return f"Quote {self.pk} for bid {self.bid_id} (v{self.version})"
-
-    @property
-    def warranty_expires_at(self):
-        # Warranty only starts when the Client confirms completion of a booking.
-        return None
-
-    @property
-    def has_active_warranty(self):
-        return bool(self.warranty_days and self.warranty_days > 0)
-
-
-class QuoteItem(models.Model):
-    quote = models.ForeignKey(Quote, on_delete=models.CASCADE, related_name="items")
-    description = models.CharField(max_length=255)
-    quantity = models.DecimalField(max_digits=8, decimal_places=2, default=1, validators=[MinValueValidator(0)])
-    unit_price = models.DecimalField(max_digits=10, decimal_places=2, validators=[MinValueValidator(0)])
 
 
 class Message(models.Model):
@@ -544,6 +573,16 @@ class Notification(models.Model):
         WARRANTY_CLAIM_RESPONDED = "warranty_claim_responded", "Warranty claim responded"
         WARRANTY_CLAIM_RESOLVED = "warranty_claim_resolved", "Warranty claim resolved"
         WARRANTY_CLAIM_REJECTED = "warranty_claim_rejected", "Warranty claim rejected"
+        VISIT_PROPOSED = "visit_proposed", "Visit proposed"
+        VISIT_ACCEPTED = "visit_accepted", "Visit accepted"
+        BID_COUNTERED = "bid_countered", "Bid countered"
+        BOOKING_PAID = "booking_paid", "Booking paid"
+        BOOKING_CANCELLED = "booking_cancelled", "Booking cancelled"
+        BOOKING_REFUNDED = "booking_refunded", "Booking refunded"
+        BOOKING_AWAITING_CONFIRMATION = "booking_awaiting_confirmation", "Booking awaiting confirmation"
+        SCHEDULE_PROPOSED = "schedule_proposed", "Schedule proposed"
+        SCHEDULE_ACCEPTED = "schedule_accepted", "Schedule accepted"
+        SCHEDULE_REJECTED = "schedule_rejected", "Schedule rejected"
         SYSTEM = "system", "System"
 
     recipient = models.ForeignKey(
@@ -645,8 +684,8 @@ class Device(models.Model):
 
 class Booking(models.Model):
     """
-    Created only by accepting a bid or a quote (BR11). Records the agreement and blocks
-    no calendar (BR10, BR17). For Budget bids, visit and execution are separate bookings (BR19).
+    Created only by accepting a Bid (BR11). Records the agreement and blocks no
+    calendar (BR10, BR17). The lifecycle is payment -> scheduling -> confirmation.
     """
 
     class Kind(models.TextChoices):
@@ -654,30 +693,47 @@ class Booking(models.Model):
         EXECUTION = "execution", "Execution"
 
     class Status(models.TextChoices):
+        AWAITING_PAYMENT = "awaiting_payment", "Awaiting payment"
+        AWAITING_SCHEDULE = "awaiting_schedule", "Awaiting schedule"
         SCHEDULED = "scheduled", "Scheduled"
-        IN_PROGRESS = "in_progress", "In progress"
-        AWAITING_CLIENT_CONFIRMATION = "awaiting_client_confirmation", "Awaiting client confirmation"
+        AWAITING_CONFIRMATION = "awaiting_confirmation", "Awaiting confirmation"
         COMPLETED = "completed", "Completed"
+        REFUNDED = "refunded", "Refunded"
         CANCELLED = "cancelled", "Cancelled"
-        DISPUTED = "disputed", "Disputed"
+
+    class Party(models.TextChoices):
+        CLIENT = "client", "Client"
+        PROVIDER = "provider", "Provider"
+        SYSTEM = "system", "System"
 
     service_request = models.ForeignKey(ServiceRequest, on_delete=models.PROTECT, related_name="bookings")
     bid = models.ForeignKey(Bid, on_delete=models.PROTECT, related_name="bookings")
-    quote = models.ForeignKey(Quote, null=True, blank=True, on_delete=models.PROTECT, related_name="bookings")
     kind = models.CharField(max_length=20, choices=Kind.choices, default=Kind.EXECUTION)
-    start_datetime = models.DateTimeField()
-    end_datetime = models.DateTimeField()
-    status = models.CharField(max_length=40, choices=Status.choices, default=Status.SCHEDULED, db_index=True)
+    start_datetime = models.DateTimeField(null=True, blank=True)
+    end_datetime = models.DateTimeField(null=True, blank=True)
+    status = models.CharField(
+        max_length=30,
+        choices=Status.choices,
+        default=Status.AWAITING_PAYMENT,
+        db_index=True,
+    )
+    cancelled_by = models.CharField(max_length=10, choices=Party.choices, blank=True, default="")
+    cancelled_at = models.DateTimeField(null=True, blank=True)
     warranty_days = models.PositiveIntegerField(null=True, blank=True)
-    warranty_terms = models.TextField(blank=True)  # copied from the accepted bid or quote (BR24)
+    warranty_terms = models.TextField(blank=True)  # copied from the accepted bid (BR24)
     warranty_expires_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
-        ordering = ["-start_datetime"]
+        ordering = ["-created_at"]
         constraints = [
             models.UniqueConstraint(fields=["bid", "kind"], name="uniq_booking_bid_kind"),
-            models.CheckConstraint(condition=Q(end_datetime__gt=F("start_datetime")), name="booking_end_after_start"),
+            models.CheckConstraint(
+                condition=Q(start_datetime__isnull=True)
+                | Q(end_datetime__isnull=True)
+                | Q(end_datetime__gt=F("start_datetime")),
+                name="booking_end_after_start",
+            ),
         ]
 
     def __str__(self):
@@ -691,27 +747,43 @@ class Booking(models.Model):
             and self.warranty_expires_at > timezone.now()
         )
 
+    @property
+    def is_terminal(self):
+        return self.status in (self.Status.COMPLETED, self.Status.REFUNDED, self.Status.CANCELLED)
+
 
 class Payment(models.Model):
     """
-    Client's upfront payment and later Provider payout, tied to a visit or execution booking.
-    Payout is released only after completion is confirmed and no issue is pending (BR22, BR23).
+    Client's upfront payment held by ZigZig and later released to the Provider or
+    refunded/partially refunded according to the booking lifecycle.
     """
 
     class Status(models.TextChoices):
         PENDING = "pending", "Pending"
-        PAID = "paid", "Paid"
         HELD = "held", "Held"
         RELEASED = "released", "Released"
+        PARTIALLY_REFUNDED = "partially_refunded", "Partially refunded"
         REFUNDED = "refunded", "Refunded"
-        DISPUTED = "disputed", "Disputed"
+        CANCELLED = "cancelled", "Cancelled"
 
     booking = models.ForeignKey(Booking, on_delete=models.PROTECT, related_name="payments")
     client = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="payments_made")
     provider = models.ForeignKey(Provider, on_delete=models.PROTECT, related_name="payments_received")
     amount = models.DecimalField(max_digits=10, decimal_places=2, validators=[MinValueValidator(0)])
-    status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING, db_index=True)
+    status = models.CharField(max_length=30, choices=Status.choices, default=Status.PENDING, db_index=True)
     payment_provider_reference = models.CharField(max_length=255, blank=True)
+    refunded_amount = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        default=0,
+        validators=[MinValueValidator(0)],
+    )
+    provider_payout_amount = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        default=0,
+        validators=[MinValueValidator(0)],
+    )
     paid_at = models.DateTimeField(null=True, blank=True)
     released_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -721,6 +793,54 @@ class Payment(models.Model):
 
     def __str__(self):
         return f"Payment {self.pk} ({self.status})"
+
+    @property
+    def retained_amount(self):
+        return self.provider_payout_amount
+
+
+class ScheduleProposal(models.Model):
+    """A proposed start date/time for a Booking. Only the opposite party may respond."""
+
+    class Status(models.TextChoices):
+        PENDING = "pending", "Pending"
+        ACCEPTED = "accepted", "Accepted"
+        REJECTED = "rejected", "Rejected"
+        SUPERSEDED = "superseded", "Superseded"
+        EXPIRED = "expired", "Expired"
+
+    booking = models.ForeignKey(Booking, on_delete=models.PROTECT, related_name="schedule_proposals")
+    proposed_start = models.DateTimeField()
+    proposed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="schedule_proposals",
+    )
+    side = models.CharField(max_length=10, choices=Bid.Side.choices)
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.PENDING,
+        db_index=True,
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    responded_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+        indexes = [
+            models.Index(fields=["booking", "status"], name="idx_schedule_booking_status"),
+        ]
+
+    def __str__(self):
+        return f"ScheduleProposal {self.pk} for booking {self.booking_id}"
+
+    @property
+    def proposed_end(self):
+        duration = self.booking.bid.estimated_duration
+        if duration is None or duration <= timedelta(0):
+            duration = timedelta(hours=1)
+        return self.proposed_start + duration
 
 
 class WarrantyClaim(models.Model):
