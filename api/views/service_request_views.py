@@ -11,22 +11,21 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from .. import serializers
-from ..models import ServiceRequest
+from ..models import Bid, ServiceRequest
+from ..services.bookings import cancel_unfinished_visits
 from ..services.matching import match_service_request
 from ..services.service_requests import close_if_expired, expire_overdue_requests
 from .bid_views import _create_bid_for_request
 from .helpers import (
     _apply_attachments,
     _get_owned_request,
+    _is_awarded_provider,
     _mark_bids_for_review,
     _prepare_request_data,
     _record_status,
-    _replace_time_windows,
     _request_has_accepted_bid,
     _request_queryset,
     _request_response,
-    _request_time_windows,
-    _time_windows_present,
 )
 
 
@@ -50,9 +49,9 @@ from .helpers import (
     tags=["Service requests"],
     summary="Create a service request",
     description=(
-        "Accepts JSON or multipart/form-data. Time windows and attachments may be "
-        "sent as nested fields or as a JSON-encoded string in multipart requests. "
-        "Defaults to an expiry 30 days from now when `expires_at` is omitted."
+        "Accepts JSON or multipart/form-data. Attachments may be sent as nested "
+        "fields or as a JSON-encoded string in multipart requests. Defaults to "
+        "an expiry 30 days from now when `expires_at` is omitted."
     ),
     request=serializers.ServiceRequestWriteSerializer,
     responses={
@@ -64,7 +63,6 @@ from .helpers import (
 @permission_classes([IsAuthenticated])
 def service_requests(request):
     if request.method == "POST":
-        windows = _request_time_windows(request)
         serializer = serializers.ServiceRequestSerializer(
             data=_prepare_request_data(request)
         )
@@ -72,8 +70,6 @@ def service_requests(request):
 
         with transaction.atomic():
             service_request = serializer.save(client=request.user)
-            if windows is not None:
-                _replace_time_windows(service_request, windows)
             _apply_attachments(request, service_request)
             _record_status(
                 service_request,
@@ -94,7 +90,10 @@ def service_requests(request):
         )
 
     expire_overdue_requests()
-    queryset = _request_queryset().filter(client=request.user)
+    queryset = _request_queryset().filter(
+        client=request.user,
+        kind=ServiceRequest.Kind.PUBLIC_SERVICE,
+    )
 
     request_status = request.query_params.get("status")
     if request_status:
@@ -184,7 +183,7 @@ def service_request_detail(request, id):
 
     with transaction.atomic():
         service_request = get_object_or_404(
-            ServiceRequest.objects.select_for_update().select_related(
+            ServiceRequest.objects.select_for_update(of=("self",)).select_related(
                 "client", "service"
             ),
             pk=id,
@@ -205,10 +204,6 @@ def service_request_detail(request, id):
                 status=status.HTTP_409_CONFLICT,
             )
 
-        windows = None
-        if _time_windows_present(request):
-            windows = _request_time_windows(request)
-
         serializer = serializers.ServiceRequestSerializer(
             service_request,
             data=_prepare_request_data(request),
@@ -219,9 +214,6 @@ def service_request_detail(request, id):
         serializer.save()
 
         nested_changed = _apply_attachments(request, service_request)
-        if windows is not None:
-            _replace_time_windows(service_request, windows)
-            nested_changed = True
 
         if scalar_changed or nested_changed:
             service_request.version += 1
@@ -237,9 +229,15 @@ def service_request_detail(request, id):
 
 
 def _cancel_request(request, id):
+    if ServiceRequest.objects.filter(
+        pk=id, kind=ServiceRequest.Kind.VISIT
+    ).exists():
+        from .visit_views import visit_cancel
+
+        return visit_cancel(request, id)
     with transaction.atomic():
         service_request = get_object_or_404(
-            ServiceRequest.objects.select_for_update().select_related(
+            ServiceRequest.objects.select_for_update(of=("self",)).select_related(
                 "client", "service"
             ),
             pk=id,
@@ -275,6 +273,10 @@ def _cancel_request(request, id):
             new_status=ServiceRequest.Status.CANCELLED,
             user=request.user,
         )
+        service_request.bids.filter(
+            status__in=[Bid.Status.SUBMITTED, Bid.Status.REQUIRES_REVIEW]
+        ).update(status=Bid.Status.REJECTED, requires_review=False)
+        cancel_unfinished_visits(service_request, request.user)
 
     service_request = _request_queryset().get(pk=id)
     return _request_response(service_request, include_private=True, include_bids=True)

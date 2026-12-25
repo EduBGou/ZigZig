@@ -350,6 +350,7 @@ def _base_queryset(providers):
     queryset = (
         ServiceRequest.objects.select_related("service", "client")
         .filter(
+            kind=ServiceRequest.Kind.PUBLIC_SERVICE,
             status=ServiceRequest.Status.OPEN,
             expires_at__gt=timezone.now(),
         )

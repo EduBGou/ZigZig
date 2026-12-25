@@ -117,16 +117,7 @@ class ServiceRequestTestBase(ProviderTestBase):
             "longitude": "-46.655881",
             "budget_min": "150.00",
             "budget_max": "300.00",
-            "flexible_schedule": False,
             "expires_at": (timezone.now() + timedelta(days=7)).isoformat(),
-            "time_windows": [
-                {
-                    "window_start": (timezone.now() + timedelta(days=1)).isoformat(),
-                    "window_end": (
-                        timezone.now() + timedelta(days=1, hours=2)
-                    ).isoformat(),
-                }
-            ],
         }
         payload.update(overrides)
         return payload
@@ -144,10 +135,7 @@ class ServiceRequestTestBase(ProviderTestBase):
     def bid_payload(self, **overrides):
         payload = {
             "provider_id": self.provider.id,
-            "pricing_model": Bid.PricingModel.FIXED,
             "price": "220.00",
-            "proposed_start": (timezone.now() + timedelta(days=2)).isoformat(),
-            "proposed_end": (timezone.now() + timedelta(days=2, hours=3)).isoformat(),
             "conditions": "Materials included.",
             "warranty_terms": "90 days.",
             "message": "I can do this.",

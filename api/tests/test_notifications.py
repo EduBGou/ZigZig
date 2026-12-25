@@ -537,22 +537,70 @@ class EventNotificationTests(ServiceRequestTestBase):
             ).exists()
         )
 
-    def test_booking_completion_events_notify_client_then_provider(self):
+    def test_booking_lifecycle_events_notify_the_other_party(self):
         service_request = self.create_request()
-        _, booking = self.accept_bid(service_request)
+        bid, booking = self.accept_bid(service_request)
+
+        self.authenticate(self.client_user)
+        paid = self.client.post(reverse("booking-pay", args=[booking.id]))
+        self.assertEqual(paid.status_code, status.HTTP_200_OK)
+        self.assertTrue(
+            Notification.objects.filter(
+                recipient=self.provider_admin,
+                type=Notification.Type.BOOKING_PAID,
+                dedup_key=f"booking_paid:{booking.id}",
+            ).exists()
+        )
+
+        proposed_start = (timezone.now() + timedelta(days=1)).isoformat()
+        proposed = self.client.post(
+            reverse("booking-schedule-proposals", args=[booking.id]),
+            {"proposed_start": proposed_start},
+            format="json",
+        )
+        self.assertEqual(proposed.status_code, status.HTTP_201_CREATED)
+        proposal_id = proposed.data["id"]
+        self.assertTrue(
+            Notification.objects.filter(
+                recipient=self.provider_admin,
+                type=Notification.Type.SCHEDULE_PROPOSED,
+                dedup_key=f"schedule_proposed:{proposal_id}",
+            ).exists()
+        )
 
         self.authenticate(self.provider_admin)
-        marked = self.client.post(
-            reverse("booking-mark-complete", args=[booking.id])
+        accepted = self.client.post(
+            reverse("schedule-proposal-accept", args=[proposal_id])
         )
-        self.assertEqual(marked.status_code, status.HTTP_200_OK)
+        self.assertEqual(accepted.status_code, status.HTTP_200_OK)
         self.assertTrue(
             Notification.objects.filter(
                 recipient=self.client_user,
-                type=Notification.Type.BOOKING_MARKED_COMPLETE,
-                dedup_key=f"booking_marked_complete:{booking.id}",
+                type=Notification.Type.SCHEDULE_ACCEPTED,
+                dedup_key=f"schedule_accepted:{proposal_id}",
             ).exists()
         )
+
+        now = timezone.now()
+        duration = bid.estimated_duration or timedelta(hours=1)
+        Booking.objects.filter(pk=booking.pk).update(
+            start_datetime=now - duration - timedelta(minutes=5),
+            end_datetime=now - timedelta(minutes=5),
+        )
+        call_command("process_booking_deadlines", stdout=StringIO())
+        for recipient, suffix in (
+            (self.client_user, "client"),
+            (self.provider_admin, "provider"),
+        ):
+            self.assertTrue(
+                Notification.objects.filter(
+                    recipient=recipient,
+                    type=Notification.Type.BOOKING_AWAITING_CONFIRMATION,
+                    dedup_key=(
+                        f"booking_awaiting_confirmation:{booking.id}:open:{suffix}"
+                    ),
+                ).exists()
+            )
 
         self.authenticate(self.client_user)
         confirmed = self.client.post(

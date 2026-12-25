@@ -10,17 +10,16 @@ from .models import (
     Notification,
     NotificationDelivery,
     NotificationPreference,
+    Payment,
     Provider,
     ProviderAdmin,
     ProviderServiceArea,
     ProviderSpecialty,
-    Quote,
-    QuoteItem,
     RequestAttachment,
     RequestStatusHistory,
-    RequestTimeWindow,
     Review,
     ReviewHistory,
+    ScheduleProposal,
     Service,
     ServiceRequest,
     WarrantyClaim,
@@ -157,13 +156,6 @@ class ProviderAdminCreateSerializer(serializers.Serializer):
         return attrs
 
 
-class RequestTimeWindowSerializer(serializers.ModelSerializer):
-    class Meta:
-        model = RequestTimeWindow
-        fields = ["id", "window_start", "window_end"]
-        read_only_fields = ["id"]
-
-
 class RequestAttachmentSerializer(serializers.ModelSerializer):
     class Meta:
         model = RequestAttachment
@@ -181,16 +173,22 @@ class ProviderSummarySerializer(serializers.ModelSerializer):
 
 
 class BidSerializer(serializers.ModelSerializer):
-    """A Provider's proposal. Never includes the Client's private address."""
+    """A Bid version in a negotiation thread. Never includes the private address
+    unless the bid is accepted and the related booking is still active."""
 
     provider = ProviderSummarySerializer(read_only=True)
     provider_id = serializers.IntegerField(source="provider.id", read_only=True)
+    author = ProviderAdminUserSerializer(read_only=True)
+    author_id = serializers.IntegerField(read_only=True)
     needs_review = serializers.BooleanField(read_only=True)
     review_required = serializers.BooleanField(read_only=True)
     requires_provider_review = serializers.BooleanField(read_only=True)
     request_revision = serializers.IntegerField(source="request_version", read_only=True)
     warranty_expires_at = serializers.DateTimeField(read_only=True, allow_null=True)
     has_active_warranty = serializers.BooleanField(read_only=True)
+    estimated_duration = serializers.DurationField(read_only=True, allow_null=True)
+    is_latest = serializers.SerializerMethodField()
+    is_active = serializers.SerializerMethodField()
     service_address = serializers.SerializerMethodField()
     address_line = serializers.SerializerMethodField()
     exact_address = serializers.SerializerMethodField()
@@ -205,6 +203,9 @@ class BidSerializer(serializers.ModelSerializer):
             "service_request",
             "provider",
             "provider_id",
+            "author",
+            "author_id",
+            "side",
             "version",
             "request_version",
             "request_revision",
@@ -213,19 +214,17 @@ class BidSerializer(serializers.ModelSerializer):
             "review_required",
             "requires_provider_review",
             "reviewed_at",
-            "pricing_model",
             "price",
-            "visit_fee",
-            "deductible_visit_fee",
-            "proposed_start",
-            "proposed_end",
             "conditions",
             "warranty_days",
             "warranty_terms",
             "warranty_expires_at",
             "has_active_warranty",
+            "estimated_duration",
             "message",
             "status",
+            "is_latest",
+            "is_active",
             "created_at",
             "expires_at",
             "service_address",
@@ -237,8 +236,45 @@ class BidSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = fields
 
+    ACTIVE_STATUSES = (Bid.Status.SUBMITTED, Bid.Status.REQUIRES_REVIEW)
+
+    def _is_latest(self, obj):
+        latest_id = (
+            Bid.objects.filter(
+                service_request_id=obj.service_request_id,
+                provider_id=obj.provider_id,
+            )
+            .order_by("-version", "-id")
+            .values_list("id", flat=True)
+            .first()
+        )
+        return latest_id == obj.id
+
+    @extend_schema_field(serializers.BooleanField())
+    def get_is_latest(self, obj):
+        return self._is_latest(obj)
+
+    @extend_schema_field(serializers.BooleanField())
+    def get_is_active(self, obj):
+        return obj.status in self.ACTIVE_STATUSES and self._is_latest(obj)
+
     def _private_address(self, obj):
-        return obj.service_request if obj.status == Bid.Status.ACCEPTED else None
+        if obj.status != Bid.Status.ACCEPTED:
+            return None
+        request = obj.service_request
+        if request.status in (
+            ServiceRequest.Status.CANCELLED,
+            ServiceRequest.Status.EXPIRED,
+        ):
+            return None
+        bookings = list(obj.bookings.all())
+        if bookings and not any(
+            booking.status
+            not in (Booking.Status.CANCELLED, Booking.Status.REFUNDED)
+            for booking in bookings
+        ):
+            return None
+        return request
 
     @extend_schema_field(serializers.CharField(allow_null=True))
     def get_service_address(self, obj):
@@ -305,10 +341,6 @@ class ServiceRequestSerializer(serializers.ModelSerializer):
     address = serializers.CharField(source="address_line", read_only=True)
     exact_address = serializers.CharField(source="address_line", read_only=True)
     zip_code = serializers.CharField(source="postal_code", read_only=True)
-    time_windows = RequestTimeWindowSerializer(many=True, read_only=True)
-    preferred_time_windows = RequestTimeWindowSerializer(
-        source="time_windows", many=True, read_only=True
-    )
     attachments = RequestAttachmentSerializer(many=True, read_only=True)
     photos = RequestAttachmentSerializer(source="attachments", many=True, read_only=True)
     bids = BidSerializer(many=True, read_only=True)
@@ -317,11 +349,19 @@ class ServiceRequestSerializer(serializers.ModelSerializer):
     location = serializers.SerializerMethodField()
     approximate_location = serializers.SerializerMethodField()
     requirements_version = serializers.IntegerField(source="version", read_only=True)
+    origin_request_id = serializers.IntegerField(source="origin_request.id", read_only=True)
+    provider_id = serializers.IntegerField(source="provider.id", read_only=True)
+    provider_name = serializers.CharField(source="provider.name", read_only=True)
+    estimated_service_value_note = serializers.CharField(
+        source="service_value_note", read_only=True
+    )
+    visit_bid = serializers.SerializerMethodField()
 
     class Meta:
         model = ServiceRequest
         fields = [
             "id",
+            "kind",
             "client",
             "service",
             "service_id",
@@ -345,13 +385,19 @@ class ServiceRequestSerializer(serializers.ModelSerializer):
             "approximate_location",
             "budget_min",
             "budget_max",
-            "flexible_schedule",
             "version",
             "requirements_version",
+            "origin_request",
+            "origin_request_id",
+            "provider",
+            "provider_id",
+            "provider_name",
+            "estimated_service_value",
+            "service_value_note",
+            "estimated_service_value_note",
+            "visit_bid",
             "expires_at",
             "created_at",
-            "time_windows",
-            "preferred_time_windows",
             "attachments",
             "photos",
             "bid_count",
@@ -360,9 +406,14 @@ class ServiceRequestSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = [
             "id",
+            "kind",
             "client",
             "status",
             "version",
+            "origin_request",
+            "provider",
+            "estimated_service_value",
+            "service_value_note",
             "created_at",
             "service_id",
             "service_name",
@@ -381,8 +432,25 @@ class ServiceRequestSerializer(serializers.ModelSerializer):
     @extend_schema_field(serializers.IntegerField())
     def get_bid_count(self, obj):
         return obj.bids.exclude(
-            status__in=[Bid.Status.WITHDRAWN, Bid.Status.SUPERSEDED]
+            status__in=[
+                Bid.Status.WITHDRAWN,
+                Bid.Status.SUPERSEDED,
+                Bid.Status.CANCELLED,
+            ]
         ).count()
+
+    @extend_schema_field(BidSerializer(allow_null=True))
+    def get_visit_bid(self, obj):
+        if obj.kind != ServiceRequest.Kind.VISIT:
+            return None
+        bid = (
+            obj.bids.select_related("provider", "author", "service_request")
+            .order_by("-version", "-id")
+            .first()
+        )
+        if bid is None:
+            return None
+        return BidSerializer(bid, context=self.context).data
 
     @extend_schema_field(serializers.CharField())
     def get_location(self, obj):
@@ -449,7 +517,6 @@ class ServiceRequestSearchSerializer(serializers.ModelSerializer):
             "neighborhood",
             "budget_min",
             "budget_max",
-            "flexible_schedule",
             "created_at",
             "publication_date",
             "expires_at",
@@ -464,23 +531,13 @@ class BidCreateSerializer(serializers.Serializer):
         queryset=Provider.objects.all(), required=False
     )
     provider_id = serializers.IntegerField(required=False)
-    pricing_model = serializers.ChoiceField(choices=Bid.PricingModel.choices)
-    price = serializers.DecimalField(
-        max_digits=10, decimal_places=2, required=False, allow_null=True
-    )
-    visit_fee = serializers.DecimalField(
-        max_digits=10, decimal_places=2, required=False, allow_null=True
-    )
-    deductible_visit_fee = serializers.BooleanField(required=False, default=False)
-    proposed_start = serializers.DateTimeField(required=False)
-    proposed_end = serializers.DateTimeField(required=False)
-    start_datetime = serializers.DateTimeField(required=False, write_only=True)
-    end_datetime = serializers.DateTimeField(required=False, write_only=True)
+    price = serializers.DecimalField(max_digits=10, decimal_places=2, min_value=0)
     conditions = serializers.CharField(required=False, allow_blank=True, default="")
     warranty_days = serializers.IntegerField(
         required=False, allow_null=True, min_value=1
     )
     warranty_terms = serializers.CharField(required=False, allow_blank=True, default="")
+    estimated_duration = serializers.DurationField(required=False, allow_null=True)
     message = serializers.CharField(required=False, allow_blank=True, default="")
     expires_at = serializers.DateTimeField(required=False, allow_null=True)
 
@@ -497,25 +554,6 @@ class BidCreateSerializer(serializers.Serializer):
                 {"provider_id": "provider or provider_id is required."}
             )
         attrs["provider"] = provider
-
-        start = attrs.get("proposed_start") or attrs.get("start_datetime")
-        end = attrs.get("proposed_end") or attrs.get("end_datetime")
-        if start is None or end is None:
-            raise serializers.ValidationError(
-                {"proposed_start": "proposed_start and proposed_end are required."}
-            )
-        if end <= start:
-            raise serializers.ValidationError(
-                {"proposed_end": "proposed_end must be after proposed_start."}
-            )
-        attrs["proposed_start"] = start
-        attrs["proposed_end"] = end
-
-        pricing_model = attrs["pricing_model"]
-        if pricing_model == Bid.PricingModel.FIXED and attrs.get("price") is None:
-            raise serializers.ValidationError(
-                {"price": "price is required for fixed-price bids."}
-            )
         return attrs
 
 
@@ -529,6 +567,30 @@ class BidReviewSerializer(serializers.Serializer):
         required=False, allow_null=True, min_value=1
     )
     warranty_terms = serializers.CharField(required=False, allow_blank=True)
+
+
+class VisitProposalSerializer(serializers.Serializer):
+    """Documentation/validation shape for a Provider proposing a Visit."""
+
+    provider = serializers.PrimaryKeyRelatedField(
+        queryset=Provider.objects.all(), required=False
+    )
+    provider_id = serializers.IntegerField(required=False)
+    price = serializers.DecimalField(max_digits=10, decimal_places=2, min_value=0)
+    conditions = serializers.CharField(required=False, allow_blank=True, default="")
+    warranty_days = serializers.IntegerField(
+        required=False, allow_null=True, min_value=1
+    )
+    warranty_terms = serializers.CharField(required=False, allow_blank=True, default="")
+    estimated_duration = serializers.DurationField(required=False, allow_null=True)
+    message = serializers.CharField(required=False, allow_blank=True, default="")
+    estimated_service_value = serializers.DecimalField(
+        max_digits=10, decimal_places=2, required=False, allow_null=True
+    )
+    service_value_note = serializers.CharField(required=False, allow_blank=True, default="")
+    title = serializers.CharField(required=False, allow_blank=True)
+    description = serializers.CharField(required=False, allow_blank=True)
+    expires_at = serializers.DateTimeField(required=False, allow_null=True)
 
 
 # --------------------------------------------------------------------------- #
@@ -574,11 +636,6 @@ class DetailSerializer(serializers.Serializer):
     detail = serializers.CharField()
 
 
-class RequestTimeWindowInputSerializer(serializers.Serializer):
-    window_start = serializers.DateTimeField()
-    window_end = serializers.DateTimeField()
-
-
 class RequestAttachmentInputSerializer(serializers.Serializer):
     file = serializers.FileField()
     caption = serializers.CharField(required=False, allow_blank=True)
@@ -616,32 +673,22 @@ class ServiceRequestWriteSerializer(serializers.Serializer):
     budget_max = serializers.DecimalField(
         max_digits=10, decimal_places=2, required=False, allow_null=True
     )
-    flexible_schedule = serializers.BooleanField(required=False)
     expires_at = serializers.DateTimeField(required=False)
-    time_windows = RequestTimeWindowInputSerializer(many=True, required=False)
     attachments = RequestAttachmentInputSerializer(many=True, required=False)
 
 
 class BidRevisionSerializer(serializers.Serializer):
-    """Documentation-only request shape accepted when revising or reviewing a bid."""
+    """Documentation-only request shape accepted when revising a bid."""
 
-    pricing_model = serializers.ChoiceField(
-        choices=Bid.PricingModel.choices, required=False
-    )
     price = serializers.DecimalField(
-        max_digits=10, decimal_places=2, required=False, allow_null=True
+        max_digits=10, decimal_places=2, required=False
     )
-    visit_fee = serializers.DecimalField(
-        max_digits=10, decimal_places=2, required=False, allow_null=True
-    )
-    deductible_visit_fee = serializers.BooleanField(required=False)
-    proposed_start = serializers.DateTimeField(required=False)
-    proposed_end = serializers.DateTimeField(required=False)
     conditions = serializers.CharField(required=False, allow_blank=True)
     warranty_days = serializers.IntegerField(
         required=False, allow_null=True, min_value=1
     )
     warranty_terms = serializers.CharField(required=False, allow_blank=True)
+    estimated_duration = serializers.DurationField(required=False, allow_null=True)
     message = serializers.CharField(required=False, allow_blank=True)
     expires_at = serializers.DateTimeField(required=False, allow_null=True)
     reviewed = serializers.BooleanField(required=False)
@@ -739,59 +786,59 @@ class ReviewHistorySerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
-class QuoteItemSerializer(serializers.ModelSerializer):
-    class Meta:
-        model = QuoteItem
-        fields = ["id", "description", "quantity", "unit_price"]
-        read_only_fields = ["id"]
-
-
-class QuoteSerializer(serializers.ModelSerializer):
-    """A final price proposal submitted by a provider after a visit."""
-
-    warranty_expires_at = serializers.DateTimeField(read_only=True, allow_null=True)
-    has_active_warranty = serializers.BooleanField(read_only=True)
-    items = QuoteItemSerializer(many=True, read_only=True)
+class ScheduleProposalSerializer(serializers.ModelSerializer):
+    proposed_by = ProviderAdminUserSerializer(read_only=True)
+    proposed_by_id = serializers.IntegerField(read_only=True)
+    proposed_end = serializers.DateTimeField(read_only=True, allow_null=True)
 
     class Meta:
-        model = Quote
+        model = ScheduleProposal
         fields = [
             "id",
-            "bid",
-            "version",
-            "description",
-            "price",
-            "duration",
-            "warranty_days",
-            "warranty_terms",
-            "warranty_expires_at",
-            "has_active_warranty",
+            "booking",
+            "proposed_start",
+            "proposed_end",
+            "proposed_by",
+            "proposed_by_id",
+            "side",
             "status",
             "created_at",
-            "expires_at",
-            "items",
+            "responded_at",
         ]
         read_only_fields = fields
 
 
-class QuoteItemInputSerializer(serializers.Serializer):
-    description = serializers.CharField(max_length=255)
-    quantity = serializers.DecimalField(
-        max_digits=8, decimal_places=2, required=False, default=1
-    )
-    unit_price = serializers.DecimalField(max_digits=10, decimal_places=2)
+class ScheduleProposalCreateSerializer(serializers.Serializer):
+    proposed_start = serializers.DateTimeField()
 
 
-class QuoteCreateSerializer(serializers.Serializer):
-    description = serializers.CharField()
-    price = serializers.DecimalField(max_digits=10, decimal_places=2)
-    duration = serializers.DurationField(required=False, allow_null=True)
-    warranty_days = serializers.IntegerField(
-        required=False, allow_null=True, min_value=1
+class PaymentSerializer(serializers.ModelSerializer):
+    provider_id = serializers.IntegerField(source="provider.id", read_only=True)
+    client_id = serializers.IntegerField(source="client.id", read_only=True)
+    retained_amount = serializers.DecimalField(
+        max_digits=10, decimal_places=2, read_only=True
     )
-    warranty_terms = serializers.CharField(required=False, allow_blank=True, default="")
-    expires_at = serializers.DateTimeField(required=False, allow_null=True)
-    items = QuoteItemInputSerializer(many=True, required=False)
+
+    class Meta:
+        model = Payment
+        fields = [
+            "id",
+            "booking",
+            "client",
+            "client_id",
+            "provider",
+            "provider_id",
+            "amount",
+            "status",
+            "payment_provider_reference",
+            "refunded_amount",
+            "retained_amount",
+            "provider_payout_amount",
+            "paid_at",
+            "released_at",
+            "created_at",
+        ]
+        read_only_fields = fields
 
 
 class BookingSerializer(serializers.ModelSerializer):
@@ -800,6 +847,12 @@ class BookingSerializer(serializers.ModelSerializer):
     client_id = serializers.IntegerField(
         source="service_request.client_id", read_only=True
     )
+    provider_id = serializers.IntegerField(source="bid.provider_id", read_only=True)
+    confirmation_window_opens_at = serializers.SerializerMethodField()
+    confirmation_window_closes_at = serializers.SerializerMethodField()
+    confirmation_window_open = serializers.SerializerMethodField()
+    payments = PaymentSerializer(many=True, read_only=True)
+    pending_schedule_proposals = serializers.SerializerMethodField()
 
     class Meta:
         model = Booking
@@ -807,19 +860,65 @@ class BookingSerializer(serializers.ModelSerializer):
             "id",
             "service_request",
             "bid",
-            "quote",
             "client_id",
+            "provider_id",
             "kind",
             "start_datetime",
             "end_datetime",
             "status",
+            "cancelled_by",
+            "cancelled_at",
+            "confirmation_window_opens_at",
+            "confirmation_window_closes_at",
+            "confirmation_window_open",
             "warranty_days",
             "warranty_terms",
             "warranty_expires_at",
             "has_active_warranty",
+            "payments",
+            "pending_schedule_proposals",
             "created_at",
         ]
         read_only_fields = fields
+
+    def _window(self, obj):
+        from .services.bookings import confirmation_window
+
+        return confirmation_window(obj)
+
+    @extend_schema_field(serializers.DateTimeField(allow_null=True))
+    def get_confirmation_window_opens_at(self, obj):
+        window = self._window(obj)
+        return window[0] if window else None
+
+    @extend_schema_field(serializers.DateTimeField(allow_null=True))
+    def get_confirmation_window_closes_at(self, obj):
+        window = self._window(obj)
+        return window[1] if window else None
+
+    @extend_schema_field(serializers.BooleanField())
+    def get_confirmation_window_open(self, obj):
+        from django.utils import timezone
+
+        if obj.status not in (
+            Booking.Status.SCHEDULED,
+            Booking.Status.AWAITING_CONFIRMATION,
+        ):
+            return False
+        window = self._window(obj)
+        if not window:
+            return False
+        now = timezone.now()
+        return window[0] <= now < window[1]
+
+    @extend_schema_field(ScheduleProposalSerializer(many=True))
+    def get_pending_schedule_proposals(self, obj):
+        proposals = [
+            proposal
+            for proposal in obj.schedule_proposals.all()
+            if proposal.status == ScheduleProposal.Status.PENDING
+        ]
+        return ScheduleProposalSerializer(proposals, many=True).data
 
 
 class WarrantyClaimAttachmentSerializer(serializers.ModelSerializer):
