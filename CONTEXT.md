@@ -144,17 +144,7 @@ Providers can receive instant notifications, daily digests or weekly digests. Di
 19. **Explicit transitions with locks:** State changes use atomic transactions and row locks; invalid transitions return HTTP 409.
 20. **Time handling:** Timestamps are stored in UTC. Timed deadlines are evaluated lazily on access and by the periodic deadline command.
 
-## 9. Removed Concepts
-
-The realigned flow intentionally removed:
-
-- Request time windows (`RequestTimeWindow`, `flexible_schedule` and all time-window aliases/fields).
-- The Budget pricing model and `Bid.pricing_model`.
-- `visit_fee` and `deductible_visit_fee`.
-- Quote and QuoteItem models and quote endpoints.
-- Proposed start/end dates on Bids.
-
-## 10. Architectural Boundaries
+## 9. Architectural Boundaries
 
 ZigZig manages the marketplace relationship, not the Provider's internal operations.
 
@@ -172,7 +162,7 @@ The platform does not manage:
 - Professional employment relationships, teams or executor units.
 - Working schedules, availability calendars or capacity planning.
 
-## 11. Open Product Decisions / Out of Scope
+## 10. Open Product Decisions / Out of Scope
 
 - Payment processor integration beyond the simulated gateway.
 - Platform commission and payout scheduling details.
