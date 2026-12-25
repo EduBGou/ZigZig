@@ -1,0 +1,16 @@
+Hello {{ recipient_name }},
+
+{{ event_title }}
+
+{{ event_message }}
+{% if reference %}
+Reference: {{ reference }}
+{% endif %}
+You are receiving this transactional email because it is a record of an event
+involving money or a commitment on ZigZig. Transactional emails cannot be
+disabled.
+
+This email does not include exact addresses or payment details. Sign in to
+ZigZig to view the full details of your booking or claim.
+
+— ZigZig

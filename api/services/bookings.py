@@ -88,46 +88,17 @@ def _record_request_status(service_request, new_status, user=None):
     return True
 
 
-def _notify_booking_other_party(
+def _notify_booking_both(
     booking,
-    actor,
     notification_type,
     title,
     body,
     *,
     data=None,
     dedup_suffix="",
+    client_email=True,
+    provider_email=True,
 ):
-    payload = {
-        "booking_id": booking.id,
-        "service_request_id": booking.service_request_id,
-        "provider_id": booking.bid.provider_id,
-        **(data or {}),
-    }
-    key = f"{notification_type}:{booking.id}"
-    if dedup_suffix:
-        key = f"{key}:{dedup_suffix}"
-    if actor is not None and getattr(actor, "id", None) == booking.service_request.client_id:
-        notify_provider_admins(
-            booking.bid.provider_id,
-            notification_type,
-            data=payload,
-            dedup_key=key,
-            title=title,
-            body=body,
-        )
-    else:
-        notify(
-            booking.service_request.client,
-            notification_type,
-            data=payload,
-            dedup_key=key,
-            title=title,
-            body=body,
-        )
-
-
-def _notify_booking_both(booking, notification_type, title, body, *, data=None, dedup_suffix=""):
     payload = {
         "booking_id": booking.id,
         "service_request_id": booking.service_request_id,
@@ -144,6 +115,7 @@ def _notify_booking_both(booking, notification_type, title, body, *, data=None, 
         dedup_key=f"{key}:client",
         title=title,
         body=body,
+        email_allowed=client_email,
     )
     notify_provider_admins(
         booking.bid.provider_id,
@@ -152,6 +124,7 @@ def _notify_booking_both(booking, notification_type, title, body, *, data=None, 
         dedup_key=f"{key}:provider",
         title=title,
         body=body,
+        email_allowed=provider_email,
     )
 
 
@@ -353,36 +326,33 @@ def cancel_booking(
             title = "Booking cancelled"
             body = f"Booking {booking.id} was cancelled."
 
-        if actor_side == Bid.Side.CLIENT:
-            notify_provider_admins(
-                booking.bid.provider_id,
-                Notification.Type.BOOKING_CANCELLED,
-                data={
-                    "booking_id": booking.id,
-                    "service_request_id": service_request.id,
-                    "provider_id": booking.bid.provider_id,
-                    "refunded_amount": str(payment.refunded_amount),
-                    "provider_payout_amount": str(payment.provider_payout_amount),
-                },
-                dedup_key=f"booking_cancelled:{booking.id}",
-                title=title,
-                body=body,
-            )
-        else:
-            notify(
-                service_request.client,
-                Notification.Type.BOOKING_CANCELLED,
-                data={
-                    "booking_id": booking.id,
-                    "service_request_id": service_request.id,
-                    "provider_id": booking.bid.provider_id,
-                    "refunded_amount": str(payment.refunded_amount),
-                    "provider_payout_amount": str(payment.provider_payout_amount),
-                },
-                dedup_key=f"booking_cancelled:{booking.id}",
-                title="Booking cancelled by provider",
-                body=body,
-            )
+        cancellation_data = {
+            "booking_id": booking.id,
+            "service_request_id": service_request.id,
+            "provider_id": booking.bid.provider_id,
+            "refunded_amount": str(payment.refunded_amount),
+            "provider_payout_amount": str(payment.provider_payout_amount),
+        }
+        notify(
+            service_request.client,
+            Notification.Type.BOOKING_CANCELLED,
+            data=cancellation_data,
+            dedup_key=f"booking_cancelled:{booking.id}",
+            title=(
+                "Booking cancelled by provider"
+                if actor_side == Bid.Side.PROVIDER
+                else title
+            ),
+            body=body,
+        )
+        notify_provider_admins(
+            booking.bid.provider_id,
+            Notification.Type.BOOKING_CANCELLED,
+            data=cancellation_data,
+            dedup_key=f"booking_cancelled:{booking.id}",
+            title=title,
+            body=body,
+        )
     return booking
 
 
@@ -503,15 +473,37 @@ def release_booking(booking, *, actor=None, now=None):
         _record_request_status(
             service_request, ServiceRequest.Status.COMPLETED, actor
         )
-        _notify_booking_other_party(
-            booking,
-            actor,
-            Notification.Type.BOOKING_COMPLETION_CONFIRMED,
-            "Booking completion confirmed",
-            f"The client confirmed completion of booking {booking.id} "
-            f"for {service_request.title}.",
-        )
+        _notify_booking_completion_confirmed(booking, service_request)
     return booking
+
+
+def _notify_booking_completion_confirmed(booking, service_request):
+    payload = {
+        "booking_id": booking.id,
+        "service_request_id": service_request.id,
+        "provider_id": booking.bid.provider_id,
+    }
+    title = "Booking completion confirmed"
+    body = (
+        f"The client confirmed completion of booking {booking.id} "
+        f"for {service_request.title}."
+    )
+    notify(
+        service_request.client,
+        Notification.Type.BOOKING_COMPLETION_CONFIRMED,
+        data=payload,
+        dedup_key=f"booking_completion_confirmed:{booking.id}",
+        title=title,
+        body=body,
+    )
+    notify_provider_admins(
+        booking.bid.provider_id,
+        Notification.Type.BOOKING_COMPLETION_CONFIRMED,
+        data=payload,
+        dedup_key=f"booking_completion_confirmed:{booking.id}",
+        title=title,
+        body=body,
+    )
 
 
 def pay_booking(booking, *, actor, now=None):
@@ -550,15 +542,24 @@ def pay_booking(booking, *, actor, now=None):
         )
         booking.status = Booking.Status.AWAITING_SCHEDULE
         booking.save(update_fields=["status"])
+        paid_data = {
+            "booking_id": booking.id,
+            "service_request_id": booking.service_request_id,
+            "provider_id": booking.bid.provider_id,
+            "amount": str(payment.amount),
+        }
+        notify(
+            booking.service_request.client,
+            Notification.Type.BOOKING_PAID,
+            data=paid_data,
+            dedup_key=f"booking_paid:{booking.id}",
+            title="Booking paid",
+            body=f"The payment for booking {booking.id} was received.",
+        )
         notify_provider_admins(
             booking.bid.provider_id,
             Notification.Type.BOOKING_PAID,
-            data={
-                "booking_id": booking.id,
-                "service_request_id": booking.service_request_id,
-                "provider_id": booking.bid.provider_id,
-                "amount": str(payment.amount),
-            },
+            data=paid_data,
             dedup_key=f"booking_paid:{booking.id}",
             title="Booking paid",
             body=f"The client paid for booking {booking.id}.",
@@ -743,7 +744,7 @@ def _notify_schedule_response(proposal, booking, notification_type, title, body)
         "service_request_id": booking.service_request_id,
     }
     dedup_key = f"{notification_type}:{proposal.id}"
-    if proposal.side == Bid.Side.CLIENT:
+    if notification_type == Notification.Type.SCHEDULE_ACCEPTED or proposal.side == Bid.Side.CLIENT:
         notify(
             booking.service_request.client,
             notification_type,
@@ -752,7 +753,7 @@ def _notify_schedule_response(proposal, booking, notification_type, title, body)
             title=title,
             body=body,
         )
-    else:
+    if notification_type == Notification.Type.SCHEDULE_ACCEPTED or proposal.side != Bid.Side.CLIENT:
         notify_provider_admins(
             booking.bid.provider_id,
             notification_type,
@@ -815,6 +816,7 @@ def refresh_booking_deadlines(booking, now=None):
                     "Confirmation window open",
                     f"Confirmation for booking {booking.id} is now open.",
                     dedup_suffix="open",
+                    provider_email=False,
                 )
 
         if booking.status == Booking.Status.AWAITING_CONFIRMATION:

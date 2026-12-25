@@ -221,8 +221,42 @@ MEDIA_ROOT = BASE_DIR / "media"
 # Email
 # https://docs.djangoproject.com/en/6.1/topics/email/#topic-email-configuration
 
+
+def _env_bool(name, default=False):
+    value = os.getenv(name)
+    if value is None:
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+DEFAULT_FROM_EMAIL = os.getenv(
+    "DEFAULT_FROM_EMAIL", "ZigZig <noreply@zigzig.local>"
+)
+
+_email_backend = os.getenv("EMAIL_BACKEND", "").strip()
+_email_host = os.getenv("EMAIL_HOST", "").strip()
+if not _email_backend:
+    if _email_host or not DEBUG:
+        _email_backend = "django.core.mail.backends.smtp.EmailBackend"
+    else:
+        _email_backend = "django.core.mail.backends.console.EmailBackend"
+
+_mailer_options = {}
+if _email_backend == "django.core.mail.backends.smtp.EmailBackend":
+    _mailer_options = {
+        "host": _email_host or "localhost",
+        "port": int(os.getenv("EMAIL_PORT", "587")),
+        "username": os.getenv("EMAIL_HOST_USER", ""),
+        "password": os.getenv("EMAIL_HOST_PASSWORD", ""),
+        "use_tls": _env_bool("EMAIL_USE_TLS", True),
+        "use_ssl": _env_bool("EMAIL_USE_SSL", False),
+    }
+    if os.getenv("EMAIL_TIMEOUT"):
+        _mailer_options["timeout"] = int(os.getenv("EMAIL_TIMEOUT"))
+
 MAILERS = {
     "default": {
-        "BACKEND": "django.core.mail.backends.console.EmailBackend",
+        "BACKEND": _email_backend,
+        "OPTIONS": _mailer_options,
     },
 }

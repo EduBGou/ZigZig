@@ -5,7 +5,9 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from django.contrib.auth import get_user_model
+from django.core import mail as django_mail
 from django.db import transaction
+from django.template.loader import render_to_string
 from django.utils import timezone
 
 from ..models import (
@@ -21,6 +23,58 @@ from . import fcm
 
 MAX_DELIVERY_ATTEMPTS = 5
 RETRY_BACKOFF_SECONDS = 60
+
+# Transactional email is sent only for events involving money or commitments.
+# VISIT_ACCEPTED is intentionally excluded: accepting a Visit also creates a
+# BID_ACCEPTED notification, and each party must receive exactly one email.
+CRITICAL_EMAIL_TYPES = frozenset(
+    {
+        Notification.Type.BID_ACCEPTED,
+        Notification.Type.BOOKING_PAID,
+        Notification.Type.SCHEDULE_ACCEPTED,
+        Notification.Type.BOOKING_AWAITING_CONFIRMATION,
+        Notification.Type.BOOKING_COMPLETION_CONFIRMED,
+        Notification.Type.BOOKING_CANCELLED,
+        Notification.Type.BOOKING_REFUNDED,
+        Notification.Type.WARRANTY_CLAIM_OPENED,
+        Notification.Type.WARRANTY_CLAIM_RESOLVED,
+        Notification.Type.WARRANTY_CLAIM_REJECTED,
+    }
+)
+
+_EMAIL_EVENT_MESSAGES = {
+    Notification.Type.BID_ACCEPTED: (
+        "A bid for your service request has been accepted."
+    ),
+    Notification.Type.BOOKING_PAID: (
+        "The booking payment has been received and is held by ZigZig."
+    ),
+    Notification.Type.SCHEDULE_ACCEPTED: (
+        "A schedule proposal for your booking has been accepted."
+    ),
+    Notification.Type.BOOKING_AWAITING_CONFIRMATION: (
+        "The confirmation window for your booking is now open."
+    ),
+    Notification.Type.BOOKING_COMPLETION_CONFIRMED: (
+        "Booking completion has been confirmed and the payout has been released."
+    ),
+    Notification.Type.BOOKING_CANCELLED: (
+        "Your booking has been cancelled. Any applicable refund is handled "
+        "through ZigZig's payment flow."
+    ),
+    Notification.Type.BOOKING_REFUNDED: (
+        "Your booking has been refunded through ZigZig's payment flow."
+    ),
+    Notification.Type.WARRANTY_CLAIM_OPENED: (
+        "A warranty claim has been opened for a booking."
+    ),
+    Notification.Type.WARRANTY_CLAIM_RESOLVED: (
+        "A warranty claim for a booking has been resolved."
+    ),
+    Notification.Type.WARRANTY_CLAIM_REJECTED: (
+        "A warranty claim for a booking has been rejected."
+    ),
+}
 
 _DEFAULT_TITLES = {
     Notification.Type.REQUEST_MATCHED: "New matching service request",
@@ -79,12 +133,35 @@ def _create_delivery(notification, *, push_allowed=True):
     )
 
 
-def notify(recipient, type, data=None, dedup_key=None, *, title=None, body=None, push_allowed=True):
-    """Create an idempotent in-app notification and its push delivery.
+def _create_email_delivery(notification):
+    """Queue a transactional email; email ignores push preferences/opt-outs."""
+
+    return NotificationDelivery.objects.create(
+        notification=notification,
+        channel=NotificationDelivery.Channel.EMAIL,
+        status=NotificationDelivery.Status.PENDING,
+        scheduled_for=timezone.now(),
+        last_error="",
+    )
+
+
+def notify(
+    recipient,
+    type,
+    data=None,
+    dedup_key=None,
+    *,
+    title=None,
+    body=None,
+    push_allowed=True,
+    email_allowed=True,
+):
+    """Create an idempotent in-app notification and its queued deliveries.
 
     This function only writes to the database. Callers should invoke it inside
     the same transaction as the domain change; no external service is called
-    during the HTTP request.
+    during the HTTP request. Critical events also queue a transactional email
+    delivery when ``email_allowed`` is true; email ignores push preferences.
     """
 
     if recipient is None:
@@ -112,6 +189,8 @@ def notify(recipient, type, data=None, dedup_key=None, *, title=None, body=None,
         )
         if created:
             _create_delivery(notification, push_allowed=push_allowed)
+            if email_allowed and notification.type in CRITICAL_EMAIL_TYPES:
+                _create_email_delivery(notification)
     return notification
 
 
@@ -124,6 +203,7 @@ def notify_provider_admins(
     title=None,
     body=None,
     push_allowed=True,
+    email_allowed=True,
 ):
     """Notify every distinct administrator of a provider."""
 
@@ -145,6 +225,7 @@ def notify_provider_admins(
             title=title,
             body=body,
             push_allowed=push_allowed,
+            email_allowed=email_allowed,
         )
         for user in users
     ]
@@ -199,6 +280,17 @@ def _mark_failed(delivery, error):
     return delivery.status
 
 
+def _process_email_delivery(delivery, notification):
+    recipient = notification.recipient
+    if not recipient.email:
+        return _mark_ignored(delivery, "recipient has no email address.")
+    try:
+        send_email(notification)
+    except Exception as exc:
+        return _mark_failed(delivery, str(exc) or "Email delivery failed.")
+    return _mark_sent(delivery)
+
+
 def _process_delivery(delivery_id):
     delivery = (
         NotificationDelivery.objects.select_related("notification__recipient")
@@ -209,6 +301,9 @@ def _process_delivery(delivery_id):
         return None
 
     notification = delivery.notification
+    if delivery.channel == NotificationDelivery.Channel.EMAIL:
+        return _process_email_delivery(delivery, notification)
+
     recipient = notification.recipient
     if not _push_enabled_for_user(recipient):
         return _mark_ignored(delivery, "push notifications disabled.")
@@ -245,8 +340,47 @@ def _process_delivery(delivery_id):
     )
 
 
+def _email_reference(notification):
+    data = notification.data or {}
+    parts = []
+    if data.get("booking_id"):
+        parts.append(f"Booking #{data['booking_id']}")
+    if data.get("warranty_claim_id"):
+        parts.append(f"Warranty claim #{data['warranty_claim_id']}")
+    elif data.get("bid_id"):
+        parts.append(f"Bid #{data['bid_id']}")
+    return " · ".join(parts)
+
+
+def send_email(notification):
+    """Render and send one transactional critical-event email."""
+
+    recipient = notification.recipient
+    event_message = _EMAIL_EVENT_MESSAGES.get(
+        notification.type,
+        "There is an update to your ZigZig booking or request.",
+    )
+    context = {
+        "recipient_name": recipient.username or "there",
+        "event_title": notification.title,
+        "event_message": event_message,
+        "reference": _email_reference(notification),
+    }
+    subject = f"ZigZig: {notification.title}"
+    text_body = render_to_string("emails/critical_event.txt", context)
+    html_body = render_to_string("emails/critical_event.html", context)
+    return django_mail.send_mail(
+        subject,
+        text_body,
+        None,
+        [recipient.email],
+        html_message=html_body,
+        using="default",
+    )
+
+
 def process_notifications(batch_size=100):
-    """Claim and process due push deliveries with retry/backoff."""
+    """Claim and process due push/email deliveries with retry/backoff."""
 
     counts = {
         NotificationDelivery.Status.SENT: 0,

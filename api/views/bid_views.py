@@ -740,32 +740,30 @@ def bid_accept(request, id):
         if service_request.kind == ServiceRequest.Kind.PUBLIC_SERVICE:
             cancel_unfinished_visits(service_request, request.user)
 
-        if actor_side == Bid.Side.CLIENT:
-            notify_provider_admins(
-                bid.provider,
-                Notification.Type.BID_ACCEPTED,
-                data={
-                    "service_request_id": service_request.id,
-                    "bid_id": bid.id,
-                    "provider_id": bid.provider_id,
-                },
-                dedup_key=f"bid_accepted:{bid.id}",
-                title="Bid accepted",
-                body=f"Your bid for {service_request.title} was accepted.",
-            )
-        else:
-            notify(
-                service_request.client,
-                Notification.Type.BID_ACCEPTED,
-                data={
-                    "service_request_id": service_request.id,
-                    "bid_id": bid.id,
-                    "provider_id": bid.provider_id,
-                },
-                dedup_key=f"bid_accepted:{bid.id}",
-                title="Bid accepted",
-                body=f"You accepted the provider's bid for {service_request.title}.",
-            )
+        notify(
+            service_request.client,
+            Notification.Type.BID_ACCEPTED,
+            data={
+                "service_request_id": service_request.id,
+                "bid_id": bid.id,
+                "provider_id": bid.provider_id,
+            },
+            dedup_key=f"bid_accepted:{bid.id}",
+            title="Bid accepted",
+            body=f"The bid for {service_request.title} was accepted.",
+        )
+        notify_provider_admins(
+            bid.provider,
+            Notification.Type.BID_ACCEPTED,
+            data={
+                "service_request_id": service_request.id,
+                "bid_id": bid.id,
+                "provider_id": bid.provider_id,
+            },
+            dedup_key=f"bid_accepted:{bid.id}",
+            title="Bid accepted",
+            body=f"Your bid for {service_request.title} was accepted.",
+        )
         if service_request.kind == ServiceRequest.Kind.VISIT:
             notify_provider_admins(
                 bid.provider,
