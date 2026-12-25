@@ -65,6 +65,12 @@ Main configuration variables:
 | `CONFIRMATION_WINDOW_HOURS` | Fallback confirmation window duration in hours (default `48`). |
 | `VISIT_CONFIRMATION_WINDOW_HOURS` | Confirmation window for Visit Bookings (default `48`). |
 | `SERVICE_CONFIRMATION_WINDOW_HOURS` | Confirmation window for execution/service Bookings (default `48`). |
+| `EMAIL_BACKEND` | Optional explicit Django email backend override. When empty, SMTP is used if `EMAIL_HOST` is set (or outside development), otherwise the console backend. |
+| `EMAIL_HOST` / `EMAIL_PORT` | SMTP host and port (`587` by default). Leave `EMAIL_HOST` empty in development for the console backend. |
+| `EMAIL_HOST_USER` / `EMAIL_HOST_PASSWORD` | SMTP credentials. |
+| `EMAIL_USE_TLS` / `EMAIL_USE_SSL` | SMTP transport security flags (`EMAIL_USE_TLS=True` by default; the two are mutually exclusive). |
+| `EMAIL_TIMEOUT` | Optional SMTP timeout in seconds. |
+| `DEFAULT_FROM_EMAIL` | Sender address for transactional emails (default `ZigZig <noreply@zigzig.local>`). |
 
 Authentication uses a custom `User` model (`api.User`).
 
@@ -204,7 +210,7 @@ OpenAPI documentation:
 | Schedule proposals and booking deadline processing | Implemented |
 | Provider specialties and service areas | Implemented |
 | Notification preferences | Implemented |
-| Matching and notifications | Implemented (in-app inbox, FCM delivery queue, daily/weekly digest commands) |
+| Matching and notifications | Implemented (in-app inbox, FCM + transactional email delivery queue, daily/weekly digest commands) |
 | Warranty claims | Implemented |
 | Reviews and review history | Implemented |
 | Messaging and a few placeholders (`/matches`, messages, provider notification preferences) | Pending / placeholder `501` |
@@ -213,7 +219,9 @@ OpenAPI documentation:
 
 Requests auto-close on expiration when accessed or via `manage.py close_expired_requests`; expiring a PublicService cancels its unfinished Visits and expires active Bids. Run `manage.py process_booking_deadlines` periodically (scheduled) to advance booking deadlines; booking reads also refresh deadlines lazily.
 
-Notification events create an in-app `Notification` and a queued `NotificationDelivery` in the same database transaction; HTTP requests never call FCM. Run `python manage.py process_notifications` (scheduled) to claim pending deliveries, send push messages and retry transient failures with backoff. Run `python manage.py send_match_summaries` (or `send_match_digests`) for daily/weekly match digests. FCM credentials are read from `FCM_CREDENTIALS_FILE` (or standard Google application credentials) when processing deliveries.
+Notification events create an in-app `Notification` and queued `NotificationDelivery` rows in the same database transaction; HTTP requests never call FCM or send email. Run `python manage.py process_notifications` (scheduled) to claim pending deliveries and dispatch by channel: push messages go through FCM, while transactional emails are rendered from the text and HTML templates in `api/templates/emails/` and sent with `django.core.mail`. Transient failures for either channel are retried with backoff up to the delivery attempt limit. Run `python manage.py send_match_summaries` (or `send_match_digests`) for daily/weekly match digests. FCM credentials are read from `FCM_CREDENTIALS_FILE` (or standard Google application credentials) when processing deliveries.
+
+Transactional emails are sent for critical money/commitment events only: service or Visit `bid_accepted` to the Client and Provider Admins (a Visit acceptance still sends only one email per recipient), `booking_paid`, `schedule_accepted` (first schedule and reschedules), `booking_awaiting_confirmation` (Client only), `booking_completion_confirmed`, `booking_cancelled`, `booking_refunded`, `warranty_claim_opened` (Provider Admins), and `warranty_claim_resolved` / `warranty_claim_rejected` (Client and Provider Admins). Email deliveries ignore push preferences and have no opt-out. Emails never include exact addresses or payment amounts; they contain only the event summary and safe reference IDs.
 
 Automated tests live in `api/tests/`, grouped by domain entity with shared fixtures in `api/tests/common.py`. `test_realigned_core_flow.py` covers the realigned flow end-to-end: model removals/proxies, Visit proposal/restrictions/visibility, Visit acceptance independence, Visit cascades and refund retention, two-sided negotiation, payment/held funds/timeout, schedule proposal rules/expiry, cancellation/refund matrix, confirmation windows/denial/timeout and review eligibility.
 
@@ -290,4 +298,4 @@ Before production deployment, ensure:
 
 **Critical consistency requirement:** Bid acceptance, Visit proposal, negotiation, payment, scheduling, cancellation, refunds and confirmation must use database transactions and row locks to prevent double awards or inconsistent payment states.
 
-**No external push calls during HTTP requests:** Notification creation is transactional and delivery is queued for background processing.
+**No external push or email calls during HTTP requests:** Notification creation is transactional and both push and email deliveries are queued for background processing. Transactional emails never include exact addresses or payment amounts, and SMTP failures are isolated to the delivery worker with retry/backoff.

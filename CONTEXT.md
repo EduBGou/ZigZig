@@ -108,7 +108,7 @@ Matching is based on:
 
 Matching must be idempotent: each PublicService and Provider pair has at most one Match.
 
-Providers can receive instant notifications, daily digests or weekly digests. Disabling notifications does not disable matching or remove open PublicServices from discovery. In-app notifications are created transactionally and external push deliveries are queued; HTTP requests never call FCM directly.
+Providers can receive instant notifications, daily digests or weekly digests. Disabling notifications does not disable matching or remove open PublicServices from discovery. In-app notifications are created transactionally and external push and transactional email deliveries are queued; HTTP requests never call FCM directly or send email. Critical money/commitment events (Bid acceptance, payment, accepted schedule, confirmation events, cancellation, refunds and warranty claim openings/resolutions) also queue transactional emails to the required parties regardless of push preferences, without exact addresses or payment amounts.
 
 ## 7. Scheduling Rules
 
