@@ -6,13 +6,11 @@ from unittest.mock import patch
 from django.core import mail
 from django.core.mail.backends.locmem import EmailBackend
 from django.db import transaction
-from django.test import override_settings
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
 
 from ..models import (
-    Bid,
     Booking,
     Notification,
     NotificationDelivery,
@@ -73,7 +71,7 @@ class EmailEventTestBase(ServiceRequestTestBase):
         booking = Booking.objects.get(bid=bid)
         if pay:
             self.pay_booking(booking)
-        return service_request, visit, booking
+        return service_request, visit, bid
 
     def email_deliveries(self, notification_type, recipient=None):
         queryset = NotificationDelivery.objects.filter(
@@ -332,10 +330,6 @@ class CriticalEventRecipientTests(EmailEventTestBase):
             1,
         )
         # Process only the booking-paid deliveries for this focused check.
-        self.email_deliveries(Notification.Type.BOOKING_PAID).update(
-            status=NotificationDelivery.Status.PENDING,
-            scheduled_for=timezone.now(),
-        )
         NotificationDelivery.objects.exclude(
             notification__type=Notification.Type.BOOKING_PAID
         ).delete()
